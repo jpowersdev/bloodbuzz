@@ -1,0 +1,22 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "iconPath": "assets/icon.png",
+  "scripts": [
+    {
+      "name": "Setup Corpus & Oracle",
+      "command": "pnpm setup && pnpm build:oracle",
+      "icon": "configure",
+      "runOnWorktreeCreate": false
+    },
+    {
+      "name": "Score Oracle (6764 tests)",
+      "command": "pnpm score:oracle",
+      "icon": "test"
+    },
+    {
+      "name": "Bench Oracle",
+      "command": "pnpm bench:oracle",
+      "icon": "play"
+    }
+  ]
+}

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/icon.png" alt="bloodbuzz" width="160" />
+</p>
+
 # bloodbuzz
 
 > HarfBuzz text shaping engine ported to [Blood](https://blood-lang.org) — compiled to native code and WebAssembly.
