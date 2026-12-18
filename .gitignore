@@ -1,0 +1,8 @@
+vendor/
+.cache/
+target/
+dist/
+node_modules/
+*.wasm
+!tests/**/*.wasm
+.DS_Store
