@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "HarfBuzz text shaping engine ported to Blood (native & WebAssembly) with a tiered differential test harness",
+  "description": "Glyphs writ in Blood. HarfBuzz text shaping engine ported to Blood (native & WebAssembly).",
   "engines": {
     "node": ">=22"
   },

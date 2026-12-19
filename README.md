@@ -4,6 +4,8 @@
 
 # bloodbuzz
 
+> **Glyphs writ in Blood.**
+>
 > HarfBuzz text shaping engine ported to [Blood](https://blood-lang.org) — compiled to native code and WebAssembly.
 
 This repository contains the **differential verification harness, tiered HarfBuzz shaping corpus (6,764 tests), HarfRust reference oracle, and benchmark suite** built to hill-climb a full OpenType shaper in Blood.
