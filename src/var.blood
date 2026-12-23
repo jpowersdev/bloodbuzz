@@ -1,0 +1,1270 @@
+namespace bloodbuzz.var
+
+/// Normalized variation coordinates (F2Dot14 in [-16384, +16384], one per fvar axis).
+pub struct VarCoords {
+    pub coords: Vec<i16> = []
+    pub active: bool = false
+}
+
+/// HarfBuzz `_hb_roundf`: round to nearest integer, halfway towards +infinity (`floor(v + 0.5)`), saturating to `i32`.
+pub fn hb_round(v: f64) -> i32 {
+    let r = hb_round_i64(v)
+    if r > 2147483647 { return 2147483647 }
+    if r < -2147483648 { return -2147483648 }
+    r.to_i32()
+}
+
+pub fn hb_round_i64(v: f64) -> i64 {
+    let x = v + 0.5
+    if x >= 9223372036854775000.0 { return 9223372036854775000 }
+    if x <= -9223372036854775000.0 { return -9223372036854775000 }
+    let t = x.to_i64()
+    if x < t.to_f64() { t - 1 } else { t }
+}
+
+priv fn round_to_i16(v: f64) -> i16 {
+    let clamped = if v > 16384.0 { 16384.0 } else if v < -16384.0 { -16384.0 } else { v }
+    hb_round(clamped).to_i16()
+}
+
+priv fn round_f64_to_i32(v: f64) -> i32 {
+    hb_round(v)
+}
+
+/// Compute normalized F2Dot14 variation coordinates from `fvar`, `avar`, and user `--variations`.
+pub fn normalize_coords(data: [u8], face_index: u32, cfg: bloodbuzz.options.ShapeConfig) -> VarCoords {
+    if cfg.variations.is_empty() { return VarCoords {} }
+    let .Some(fvar) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('f', 'v', 'a', 'r')) else {
+        return VarCoords {}
+    }
+    let .Some(axes_off) = bloodbuzz.reader.read_u16(fvar, 4) else { return VarCoords {} }
+    let .Some(axis_count) = bloodbuzz.reader.read_u16(fvar, 8) else { return VarCoords {} }
+    let .Some(axis_size) = bloodbuzz.reader.read_u16(fvar, 10) else { return VarCoords {} }
+    if axis_count == 0 || axis_size < 20 { return VarCoords {} }
+
+    let fixed_coords: Vec<i32> = Vec.with_capacity(axis_count.to_u64())
+    for ai in 0..axis_count.to_u64() {
+        let rec = axes_off.to_u64() + ai * axis_size.to_u64()
+        let .Some(axis_tag) = bloodbuzz.reader.read_u32(fvar, rec) else { fixed_coords.push(0); continue }
+        let .Some(min_fix) = bloodbuzz.reader.read_i32(fvar, rec + 4) else { fixed_coords.push(0); continue }
+        let .Some(def_fix) = bloodbuzz.reader.read_i32(fvar, rec + 8) else { fixed_coords.push(0); continue }
+        let .Some(max_fix) = bloodbuzz.reader.read_i32(fvar, rec + 12) else { fixed_coords.push(0); continue }
+
+        let min_v = min_fix.to_f64() / 65536.0
+        let def_v = def_fix.to_f64() / 65536.0
+        let max_v = max_fix.to_f64() / 65536.0
+
+        let user_v = def_v
+        for u in 0..cfg.variations.len() {
+            if cfg.variations[u].tag == axis_tag {
+                user_v = cfg.variations[u].value
+            }
+        }
+        if user_v < min_v { user_v = min_v }
+        if user_v > max_v { user_v = max_v }
+
+        let norm: f64 = if user_v < def_v && min_v < def_v {
+            (user_v - def_v) / (def_v - min_v)
+        } else if user_v > def_v && max_v > def_v {
+            (user_v - def_v) / (max_v - def_v)
+        } else {
+            0.0
+        }
+        let fx = hb_round(norm * 65536.0)
+        fixed_coords.push(if fx > 65536 { 65536 } else if fx < -65536 { -65536 } else { fx })
+    }
+
+    // Apply `avar` piecewise-linear segment mapping in 16.16 Fixed (matching HarfBuzz & read-fonts)
+    if bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('a', 'v', 'a', 'r')) is .Some(avar) {
+        if bloodbuzz.reader.read_u16(avar, 6) is .Some(avar_axes) {
+            let pos: u64 = 8
+            let count = if avar_axes < axis_count { avar_axes.to_u64() } else { axis_count.to_u64() }
+            for ai in 0..count {
+                let .Some(pair_count) = bloodbuzz.reader.read_u16(avar, pos) else { break }
+                pos += 2
+                let pc = pair_count.to_u64()
+                if pc >= 2 && pos + pc * 4 <= avar.len() {
+                    fixed_coords[ai] = map_avar_segment_fixed(avar, pos, pc, fixed_coords[ai])
+                }
+                pos += pc * 4
+            }
+        }
+    }
+
+    let coords: Vec<i16> = Vec.with_capacity(fixed_coords.len())
+    let any_nz = false
+    for i in 0..fixed_coords.len() {
+        let f2 = round_to_i16(fixed_coords[i].to_f64() / 4.0)
+        if f2 != 0 { any_nz = true }
+        coords.push(f2)
+    }
+    VarCoords { coords: move coords, active: any_nz }
+}
+
+priv fn map_avar_segment_fixed(avar: [u8], base: u64, count: u64, val: i32) -> i32 {
+    let .Some(first_from_14) = bloodbuzz.reader.read_i16(avar, base) else { return val }
+    let .Some(first_to_14) = bloodbuzz.reader.read_i16(avar, base + 2) else { return val }
+    let first_from = first_from_14.to_i32() * 4
+    let first_to = first_to_14.to_i32() * 4
+    if val <= first_from { return first_to }
+
+    let prev_from = first_from
+    let prev_to = first_to
+    for i in 1..count {
+        let .Some(f14) = bloodbuzz.reader.read_i16(avar, base + i * 4) else { break }
+        let .Some(t14) = bloodbuzz.reader.read_i16(avar, base + i * 4 + 2) else { break }
+        let fi = f14.to_i32() * 4
+        let ti = t14.to_i32() * 4
+        if val <= fi {
+            if fi == prev_from { return ti }
+            let num = (val - prev_from).to_i64() * (ti - prev_to).to_i64()
+            let den = (fi - prev_from).to_i64()
+            let interp = prev_to.to_f64() + num.to_f64() / den.to_f64()
+            return hb_round(interp)
+        }
+        prev_from = fi
+        prev_to = ti
+    }
+    prev_to
+}
+
+/// Evaluate region scalar for a region in `VariationRegionList` (0.0..1.0).
+priv fn region_scalar(
+    table: [u8],
+    region_list_off: u64,
+    region_idx: u64,
+    coords: [i16],
+) -> f64 {
+    let .Some(axis_count) = bloodbuzz.reader.read_u16(table, region_list_off) else { return 0.0 }
+    let .Some(region_count) = bloodbuzz.reader.read_u16(table, region_list_off + 2) else { return 0.0 }
+    if region_idx >= region_count.to_u64() { return 0.0 }
+    let ac = axis_count.to_u64()
+    let reg_off = region_list_off + 4 + region_idx * ac * 6
+    let scalar: f64 = 1.0
+    for ai in 0..ac {
+        let a_off = reg_off + ai * 6
+        let .Some(start) = bloodbuzz.reader.read_i16(table, a_off) else { return 0.0 }
+        let .Some(peak) = bloodbuzz.reader.read_i16(table, a_off + 2) else { return 0.0 }
+        let .Some(end) = bloodbuzz.reader.read_i16(table, a_off + 4) else { return 0.0 }
+
+        if start > peak || peak > end { continue }
+        if start < 0 && end > 0 && peak != 0 { continue }
+        if peak == 0 { continue }
+
+        let v: i32 = if ai < coords.len() { coords[ai].to_i32() } else { 0 }
+        let s = start.to_i32()
+        let p = peak.to_i32()
+        let e = end.to_i32()
+
+        if v == p { continue }
+        if v <= s || v >= e { return 0.0 }
+        if v < p {
+            scalar = scalar * (v - s).to_f64() / (p - s).to_f64()
+        } else {
+            scalar = scalar * (e - v).to_f64() / (e - p).to_f64()
+        }
+    }
+    scalar
+}
+
+/// Evaluate a delta from an OpenType `ItemVariationStore` at `ivs_off` for `(outer, inner)`.
+@overflow(wrap)
+pub fn ivs_delta(table: [u8], ivs_off: u64, outer: u16, inner: u16, coords: [i16]) -> f64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(table, ivs_off) else { return 0.0 }
+    if fmt != 1 { return 0.0 }
+    let .Some(reg_list_rel) = bloodbuzz.reader.read_u32(table, ivs_off + 2) else { return 0.0 }
+    let .Some(data_count) = bloodbuzz.reader.read_u16(table, ivs_off + 6) else { return 0.0 }
+    if outer >= data_count { return 0.0 }
+    let .Some(data_rel) = bloodbuzz.reader.read_u32(table, ivs_off + 8 + outer.to_u64() * 4) else { return 0.0 }
+    if data_rel == 0 { return 0.0 }
+
+    let ivd_off = ivs_off + data_rel.to_u64()
+    let .Some(item_count) = bloodbuzz.reader.read_u16(table, ivd_off) else { return 0.0 }
+    let .Some(word_delta_count_raw) = bloodbuzz.reader.read_u16(table, ivd_off + 2) else { return 0.0 }
+    let .Some(reg_idx_count) = bloodbuzz.reader.read_u16(table, ivd_off + 4) else { return 0.0 }
+    if inner >= item_count { return 0.0 }
+
+    let long_words = (word_delta_count_raw & 0x8000) != 0
+    let word_count = (word_delta_count_raw & 0x7FFF).to_u64()
+    let rc = reg_idx_count.to_u64()
+    let row_bytes = if long_words {
+        word_count * 4 + (rc - word_count) * 2
+    } else {
+        word_count * 2 + (rc - word_count)
+    }
+
+    let reg_indices_off = ivd_off + 6
+    let delta_sets_off = reg_indices_off + rc * 2
+    let row_off = delta_sets_off + inner.to_u64() * row_bytes
+    let reg_list_off = ivs_off + reg_list_rel.to_u64()
+
+    let total: f64 = 0.0
+    let cur = row_off
+    for ri in 0..rc {
+        let .Some(reg_idx) = bloodbuzz.reader.read_u16(table, reg_indices_off + ri * 2) else { break }
+        let delta: i32 = if long_words {
+            if ri < word_count {
+                let v = bloodbuzz.reader.read_i32(table, cur) ?? 0
+                cur += 4
+                v
+            } else {
+                let v = (bloodbuzz.reader.read_i16(table, cur) ?? 0).to_i32()
+                cur += 2
+                v
+            }
+        } else {
+            if ri < word_count {
+                let v = (bloodbuzz.reader.read_i16(table, cur) ?? 0).to_i32()
+                cur += 2
+                v
+            } else {
+                let b = bloodbuzz.reader.read_u8(table, cur) ?? 0
+                cur += 1
+                if b >= 128 { b.to_i32() - 256 } else { b.to_i32() }
+            }
+        }
+        if delta != 0 {
+            let s = region_scalar(table, reg_list_off, reg_idx.to_u64(), coords)
+            total = total + delta.to_f64() * s
+        }
+    }
+    total
+}
+
+@derive(Copy, Eq)
+priv struct DeltaIndex {
+    pub outer: u16
+    pub inner: u16
+}
+
+/// Look up `(outer, inner)` in a `DeltaSetIndexMap` (Format 0 & Format 1).
+priv fn lookup_delta_set_map(table: [u8], map_off: u64, gid: u32) -> DeltaIndex {
+    let .Some(fmt) = bloodbuzz.reader.read_u8(table, map_off) else {
+        return DeltaIndex { outer: 0, inner: gid.to_u16() }
+    }
+    let .Some(entry_fmt) = bloodbuzz.reader.read_u8(table, map_off + 1) else {
+        return DeltaIndex { outer: 0, inner: gid.to_u16() }
+    }
+    let inner_bits = (entry_fmt & 0x0F).to_u32() + 1
+    let entry_size = (((entry_fmt >> 4) & 0x03) + 1).to_u64()
+
+    let map_count: u32 = 0
+    let data_off: u64 = 0
+    if fmt == 0 {
+        let .Some(mc) = bloodbuzz.reader.read_u16(table, map_off + 2) else {
+            return DeltaIndex { outer: 0, inner: gid.to_u16() }
+        }
+        map_count = mc.to_u32()
+        data_off = map_off + 4
+    } else if fmt == 1 {
+        let .Some(mc) = bloodbuzz.reader.read_u32(table, map_off + 2) else {
+            return DeltaIndex { outer: 0, inner: gid.to_u16() }
+        }
+        map_count = mc
+        data_off = map_off + 6
+    } else {
+        return DeltaIndex { outer: 0, inner: gid.to_u16() }
+    }
+
+    if map_count == 0 {
+        return DeltaIndex { outer: 0, inner: gid.to_u16() }
+    }
+    let idx = if gid < map_count { gid.to_u64() } else { (map_count - 1).to_u64() }
+    let pos = data_off + idx * entry_size
+    if pos + entry_size > table.len() {
+        return DeltaIndex { outer: 0, inner: gid.to_u16() }
+    }
+    let raw: u32 = 0
+    for b in 0..entry_size {
+        raw = (raw << 8) | table[pos + b].to_u32()
+    }
+    let outer = (raw >> inner_bits).to_u16()
+    let inner = (raw & ((1u32 << inner_bits) - 1)).to_u16()
+    DeltaIndex { outer: outer, inner: inner }
+}
+
+/// Evaluate horizontal advance delta (unrounded f64) from `HVAR` (or fallback `gvar` phantom points).
+/// Evaluate horizontal advance delta (unrounded f64) using a pre-located `HVAR` slice.
+pub fn h_advance_delta_from_hvar(
+    data: [u8],
+    face_index: u32,
+    hvar: [u8],
+    has_hvar: bool,
+    gid: u32,
+    vc: VarCoords,
+) -> f64 {
+    if !vc.active { return 0.0 }
+    if has_hvar {
+        let .Some(ivs_rel) = bloodbuzz.reader.read_u32(hvar, 4) else { return 0.0 }
+        let .Some(adv_map_rel) = bloodbuzz.reader.read_u32(hvar, 8) else { return 0.0 }
+        let idx = if adv_map_rel != 0 {
+            lookup_delta_set_map(hvar, adv_map_rel.to_u64(), gid)
+        } else {
+            DeltaIndex { outer: 0, inner: gid.to_u16() }
+        }
+        return ivs_delta(hvar, ivs_rel.to_u64(), idx.outer, idx.inner, vc.coords.view_of())
+    }
+    gvar_h_advance_delta_f(data, face_index, gid, vc.coords.view_of())
+}
+
+pub fn h_advance_delta_f(data: [u8], face_index: u32, gid: u32, vc: VarCoords) -> f64 {
+    if !vc.active { return 0.0 }
+    if bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('H', 'V', 'A', 'R')) is .Some(hvar) {
+        let .Some(ivs_rel) = bloodbuzz.reader.read_u32(hvar, 4) else { return 0.0 }
+        let .Some(adv_map_rel) = bloodbuzz.reader.read_u32(hvar, 8) else { return 0.0 }
+        let idx = if adv_map_rel != 0 {
+            lookup_delta_set_map(hvar, adv_map_rel.to_u64(), gid)
+        } else {
+            DeltaIndex { outer: 0, inner: gid.to_u16() }
+        }
+        return ivs_delta(hvar, ivs_rel.to_u64(), idx.outer, idx.inner, vc.coords.view_of())
+    }
+    // Fallback: `gvar` phantom points advance width delta
+    gvar_h_advance_delta_f(data, face_index, gid, vc.coords.view_of())
+}
+
+/// Evaluate vertical advance delta (unrounded f64) from `VVAR`.
+pub fn v_advance_delta_f(data: [u8], face_index: u32, gid: u32, vc: VarCoords) -> f64 {
+    if !vc.active { return 0.0 }
+    let .Some(vvar) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('V', 'V', 'A', 'R')) else {
+        return 0.0
+    }
+    let .Some(ivs_rel) = bloodbuzz.reader.read_u32(vvar, 4) else { return 0.0 }
+    let .Some(adv_map_rel) = bloodbuzz.reader.read_u32(vvar, 8) else { return 0.0 }
+    let idx = if adv_map_rel != 0 {
+        lookup_delta_set_map(vvar, adv_map_rel.to_u64(), gid)
+    } else {
+        DeltaIndex { outer: 0, inner: gid.to_u16() }
+    }
+    ivs_delta(vvar, ivs_rel.to_u64(), idx.outer, idx.inner, vc.coords.view_of())
+}
+
+/// Evaluate vertical origin Y delta (unrounded f64) from `VVAR` `vOrgMappingOffset`.
+pub fn v_origin_y_delta_f(data: [u8], face_index: u32, gid: u32, vc: VarCoords) -> f64 {
+    if !vc.active { return 0.0 }
+    let .Some(vvar) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('V', 'V', 'A', 'R')) else {
+        return 0.0
+    }
+    let .Some(ivs_rel) = bloodbuzz.reader.read_u32(vvar, 4) else { return 0.0 }
+    let .Some(vorg_map_rel) = bloodbuzz.reader.read_u32(vvar, 20) else { return 0.0 }
+    if vorg_map_rel == 0 { return 0.0 }
+    let idx = lookup_delta_set_map(vvar, vorg_map_rel.to_u64(), gid)
+    ivs_delta(vvar, ivs_rel.to_u64(), idx.outer, idx.inner, vc.coords.view_of())
+}
+
+/// Evaluate a metric delta from `MVAR` for `metric_tag` (e.g. `hasc`, `hdsc`, `hlgp`).
+pub fn mvar_delta_f(data: [u8], face_index: u32, metric_tag: u32, vc: VarCoords) -> f64 {
+    if !vc.active { return 0.0 }
+    let .Some(mvar) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('M', 'V', 'A', 'R')) else {
+        return 0.0
+    }
+    let .Some(rec_size) = bloodbuzz.reader.read_u16(mvar, 6) else { return 0.0 }
+    let .Some(rec_count) = bloodbuzz.reader.read_u16(mvar, 8) else { return 0.0 }
+    let .Some(ivs_rel) = bloodbuzz.reader.read_u16(mvar, 10) else { return 0.0 }
+    if rec_size < 8 || ivs_rel == 0 { return 0.0 }
+    let rsz = rec_size.to_u64()
+    for i in 0..rec_count.to_u64() {
+        let off = 12 + i * rsz
+        let .Some(t) = bloodbuzz.reader.read_u32(mvar, off) else { break }
+        if t == metric_tag {
+            let .Some(outer) = bloodbuzz.reader.read_u16(mvar, off + 4) else { return 0.0 }
+            let .Some(inner) = bloodbuzz.reader.read_u16(mvar, off + 6) else { return 0.0 }
+            return ivs_delta(mvar, ivs_rel.to_u64(), outer, inner, vc.coords.view_of())
+        }
+    }
+    0.0
+}
+
+/// Evaluate a GPOS Device / VariationIndex table at `dev_off` (unrounded f64) using GDEF's ItemVariationStore.
+@overflow(wrap)
+pub fn gdef_variation_delta_f(
+    gpos: [u8],
+    dev_off: u64,
+    gdef: [u8],
+    vc: VarCoords,
+) -> f64 {
+    if !vc.active || dev_off == 0 || gdef.len() < 18 { return 0.0 }
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, dev_off + 4) else { return 0.0 }
+    if fmt != 0x8000 { return 0.0 }
+    let .Some(outer) = bloodbuzz.reader.read_u16(gpos, dev_off) else { return 0.0 }
+    let .Some(inner) = bloodbuzz.reader.read_u16(gpos, dev_off + 2) else { return 0.0 }
+
+    let .Some(gdef_minor) = bloodbuzz.reader.read_u16(gdef, 2) else { return 0.0 }
+    if gdef_minor < 3 { return 0.0 }
+    let .Some(ivs_rel) = bloodbuzz.reader.read_u32(gdef, 14) else { return 0.0 }
+    if ivs_rel == 0 { return 0.0 }
+    ivs_delta(gdef, ivs_rel.to_u64(), outer, inner, vc.coords.view_of())
+}
+
+/// Evaluate a GDEF IVS delta by packed 32-bit `var_index = (outer << 16) | inner`.
+priv fn gdef_ivs_delta_by_idx(gdef: [u8], var_idx: u32, coords: [i16]) -> f64 {
+    if var_idx == 0xFFFFFFFF || gdef.len() < 18 { return 0.0 }
+    let .Some(gdef_minor) = bloodbuzz.reader.read_u16(gdef, 2) else { return 0.0 }
+    if gdef_minor < 3 { return 0.0 }
+    let .Some(ivs_rel) = bloodbuzz.reader.read_u32(gdef, 14) else { return 0.0 }
+    if ivs_rel == 0 { return 0.0 }
+    let outer = (var_idx >> 16).to_u16()
+    let inner = (var_idx & 0xFFFF).to_u16()
+    ivs_delta(gdef, ivs_rel.to_u64(), outer, inner, coords)
+}
+
+/// Resolve the active lookup indices for `feature_index` in GSUB/GPOS, handling both
+/// OpenType 1.8 FeatureVariations v1.0 (FeatureSubstitutions) and ISO/IEC 14496-22:2026
+/// FeatureVariations v1.1 (LookupVariations + Condition Formats 1..5).
+pub fn resolve_feature_lookups(
+    table: [u8],
+    feature_list_off: u64,
+    feature_index: u16,
+    default_foff: u64,
+    gdef: [u8],
+    vc: VarCoords,
+) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let foff = default_foff
+    let has_fv = false
+    let fv_off: u64 = 0
+    if bloodbuzz.reader.read_u16(table, 0) is .Some(major) {
+        if bloodbuzz.reader.read_u16(table, 2) is .Some(minor) {
+            if major == 1 && minor >= 1 {
+                if bloodbuzz.reader.read_u32(table, 10) is .Some(fv_rel) {
+                    if fv_rel != 0 {
+                        has_fv = true
+                        fv_off = fv_rel.to_u64()
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Check FeatureVariations v1.0 FeatureSubstitutions first
+    if has_fv {
+        if bloodbuzz.reader.read_u32(table, fv_off + 4) is .Some(rec_count) {
+            for ri in 0..rec_count.to_u64() {
+                let rec = fv_off + 8 + ri * 8
+                let .Some(cond_rel) = bloodbuzz.reader.read_u32(table, rec) else { continue }
+                let .Some(sub_rel) = bloodbuzz.reader.read_u32(table, rec + 4) else { continue }
+                let cond_ok = if cond_rel == 0 {
+                    true
+                } else {
+                    eval_condition_set(table, fv_off + cond_rel.to_u64(), gdef, vc.coords.view_of())
+                }
+                if !cond_ok { continue }
+                if sub_rel != 0 {
+                    let sub_off = fv_off + sub_rel.to_u64()
+                    if bloodbuzz.reader.read_u16(table, sub_off + 4) is .Some(sub_count) {
+                        for si in 0..sub_count.to_u64() {
+                            let srec = sub_off + 6 + si * 6
+                            if bloodbuzz.reader.read_u16(table, srec) is .Some(fidx) {
+                                if fidx == feature_index {
+                                    if bloodbuzz.reader.read_u32(table, srec + 2) is .Some(alt_rel) {
+                                        foff = sub_off + alt_rel.to_u64()
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                break
+            }
+        }
+    }
+
+    // Collect lookups from chosen FeatureTable (`foff`)
+    if bloodbuzz.reader.read_u16(table, foff + 2) is .Some(lcount) {
+        for li in 0..lcount.to_u64() {
+            if bloodbuzz.reader.read_u16(table, foff + 4 + li * 2) is .Some(lidx) {
+                out.push(lidx)
+            }
+        }
+    }
+
+    // 2. Check FeatureVariations v1.1 LookupVariations
+    if has_fv {
+        if bloodbuzz.reader.read_u16(table, fv_off) is .Some(fv_maj) {
+            if bloodbuzz.reader.read_u16(table, fv_off + 2) is .Some(fv_min) {
+                if fv_maj == 1 && fv_min >= 1 {
+                    if bloodbuzz.reader.read_u32(table, fv_off + 4) is .Some(fvc) {
+                        let lvc_off = fv_off + 8 + fvc.to_u64() * 8
+                        if bloodbuzz.reader.read_u32(table, lvc_off) is .Some(lvc) {
+                            for li in 0..lvc.to_u64() {
+                                let lrec = lvc_off + 4 + li * 6
+                                let .Some(fidx) = bloodbuzz.reader.read_u16(table, lrec) else { break }
+                                if fidx != feature_index { continue }
+                                let .Some(fl_rel) = bloodbuzz.reader.read_u32(table, lrec + 2) else { break }
+                                if fl_rel == 0 { break }
+                                let fl_off = fv_off + fl_rel.to_u64()
+                                let .Some(fl_maj) = bloodbuzz.reader.read_u16(table, fl_off) else { break }
+                                if fl_maj != 1 { break }
+                                let .Some(fl_flags) = bloodbuzz.reader.read_u16(table, fl_off + 4) else { break }
+                                let .Some(cond_cnt) = bloodbuzz.reader.read_u32(table, fl_off + 6) else { break }
+                                if (fl_flags & 1) == 0 {
+                                    out.clear()
+                                }
+                                let added_offs: Set<u32> = Set.new()
+                                for ci in 0..cond_cnt.to_u64() {
+                                    let crec = fl_off + 10 + ci * 8
+                                    let .Some(c_rel) = bloodbuzz.reader.read_u32(table, crec) else { break }
+                                    let .Some(ll_rel) = bloodbuzz.reader.read_u32(table, crec + 4) else { break }
+                                    let cond_ok = if c_rel == 0 {
+                                        true
+                                    } else {
+                                        eval_condition(table, fl_off + c_rel.to_u64(), gdef, vc.coords.view_of(), 64)
+                                    }
+                                    if cond_ok && ll_rel != 0 && !added_offs.contains(ll_rel) {
+                                        let _ = added_offs.insert(ll_rel)
+                                        let ll_off = fl_off + ll_rel.to_u64()
+                                        if bloodbuzz.reader.read_u16(table, ll_off) is .Some(cnt) {
+                                            for k in 0..cnt.to_u64() {
+                                                if bloodbuzz.reader.read_u16(table, ll_off + 2 + k * 2) is .Some(lidx) {
+                                                    out.push(lidx)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = feature_list_off
+    out
+}
+
+priv fn eval_condition_set(table: [u8], cs_off: u64, gdef: [u8], coords: [i16]) -> bool {
+    let .Some(count) = bloodbuzz.reader.read_u16(table, cs_off) else { return false }
+    for i in 0..count.to_u64() {
+        let .Some(crel) = bloodbuzz.reader.read_u32(table, cs_off + 2 + i * 4) else { return false }
+        if crel == 0 { continue }
+        if !eval_condition(table, cs_off + crel.to_u64(), gdef, coords, 64) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn eval_condition(table: [u8], coff: u64, gdef: [u8], coords: [i16], depth: u32) -> bool {
+    if depth == 0 { return false }
+    let .Some(fmt) = bloodbuzz.reader.read_u16(table, coff) else { return false }
+    if fmt == 1 {
+        let .Some(axis_idx) = bloodbuzz.reader.read_u16(table, coff + 2) else { return false }
+        let .Some(min_v) = bloodbuzz.reader.read_i16(table, coff + 4) else { return false }
+        let .Some(max_v) = bloodbuzz.reader.read_i16(table, coff + 6) else { return false }
+        let v: i16 = if axis_idx.to_u64() < coords.len() { coords[axis_idx.to_u64()] } else { 0 }
+        return v >= min_v && v <= max_v
+    }
+    if fmt == 2 {
+        let .Some(def_val) = bloodbuzz.reader.read_i16(table, coff + 2) else { return false }
+        let .Some(var_idx) = bloodbuzz.reader.read_u32(table, coff + 4) else { return false }
+        let delta = gdef_ivs_delta_by_idx(gdef, var_idx, coords)
+        return def_val.to_f64() + delta > 0.0
+    }
+    if fmt == 3 {
+        // AND: count(u8) + count * Offset24
+        let .Some(cnt) = bloodbuzz.reader.read_u8(table, coff + 2) else { return false }
+        for i in 0..cnt.to_u64() {
+            let .Some(rel) = bloodbuzz.reader.read_u24(table, coff + 3 + i * 3) else { return false }
+            if rel == 0 { continue }
+            if !eval_condition(table, coff + rel.to_u64(), gdef, coords, depth - 1) { return false }
+        }
+        return true
+    }
+    if fmt == 4 {
+        // OR: count(u8) + count * Offset24
+        let .Some(cnt) = bloodbuzz.reader.read_u8(table, coff + 2) else { return false }
+        for i in 0..cnt.to_u64() {
+            let .Some(rel) = bloodbuzz.reader.read_u24(table, coff + 3 + i * 3) else { return false }
+            if rel == 0 { return true }
+            if eval_condition(table, coff + rel.to_u64(), gdef, coords, depth - 1) { return true }
+        }
+        return false
+    }
+    if fmt == 5 {
+        // NOT: Offset24 at coff + 2
+        let .Some(rel) = bloodbuzz.reader.read_u24(table, coff + 2) else { return false }
+        if rel == 0 { return false }
+        return !eval_condition(table, coff + rel.to_u64(), gdef, coords, depth - 1)
+    }
+    false
+}
+
+/// Count glyph outline points (`glyf` + `loca`) needed to index `gvar`'s 4 trailing phantom points.
+priv fn glyf_point_count(data: [u8], face_index: u32, gid: u32) -> Option<u64> {
+    let .Some(head) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('h', 'e', 'a', 'd')) else { return .None }
+    let .Some(loca) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('l', 'o', 'c', 'a')) else { return .None }
+    let .Some(glyf) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('g', 'l', 'y', 'f')) else { return .None }
+    let .Some(loc_fmt) = bloodbuzz.reader.read_i16(head, 50) else { return .None }
+
+    let g_start: u64 = 0
+    let g_end: u64 = 0
+    if loc_fmt == 0 {
+        let .Some(a) = bloodbuzz.reader.read_u16(loca, gid.to_u64() * 2) else { return .None }
+        let .Some(b) = bloodbuzz.reader.read_u16(loca, (gid.to_u64() + 1) * 2) else { return .None }
+        g_start = a.to_u64() * 2
+        g_end = b.to_u64() * 2
+    } else {
+        let .Some(a) = bloodbuzz.reader.read_u32(loca, gid.to_u64() * 4) else { return .None }
+        let .Some(b) = bloodbuzz.reader.read_u32(loca, (gid.to_u64() + 1) * 4) else { return .None }
+        g_start = a.to_u64()
+        g_end = b.to_u64()
+    }
+    if g_start >= g_end || g_end > glyf.len() { return .Some(0) }
+
+    let .Some(num_contours) = bloodbuzz.reader.read_i16(glyf, g_start) else { return .None }
+    if num_contours == 0 { return .Some(0) }
+    if num_contours > 0 {
+        let last_end_off = g_start + 10 + (num_contours.to_u64() - 1) * 2
+        let .Some(last_pt) = bloodbuzz.reader.read_u16(glyf, last_end_off) else { return .None }
+        return .Some(last_pt.to_u64() + 1)
+    }
+    // Composite glyph: count components
+    let pos = g_start + 10
+    let comps: u64 = 0
+    while pos + 4 <= g_end {
+        let .Some(flags) = bloodbuzz.reader.read_u16(glyf, pos) else { break }
+        comps += 1
+        pos += 4
+        if (flags & 0x0001) != 0 { pos += 4 } else { pos += 2 }
+        if (flags & 0x0008) != 0 { pos += 2 }
+        else if (flags & 0x0040) != 0 { pos += 4 }
+        else if (flags & 0x0080) != 0 { pos += 8 }
+        if (flags & 0x0020) == 0 { break }
+    }
+    .Some(comps)
+}
+
+/// Unpack gvar packed point numbers (returns empty Vec for "all points", otherwise point index list).
+priv fn read_packed_points(data: [u8], pos_in: u64, end: u64) -> (Vec<u64>, u64) {
+    let pts: Vec<u64> = []
+    if pos_in >= end { return (move pts, pos_in) }
+    let b0 = data[pos_in]
+    let pos = pos_in + 1
+    if b0 == 0 {
+        // All points
+        return (move pts, pos)
+    }
+    let count: u64 = if (b0 & 0x80) != 0 {
+        if pos >= end { return (move pts, pos) }
+        let c = ((b0 & 0x7F).to_u64() << 8) | data[pos].to_u64()
+        pos += 1
+        c
+    } else {
+        b0.to_u64()
+    }
+
+    let cur_pt: u64 = 0
+    while pts.len() < count && pos < end {
+        let ctrl = data[pos]
+        pos += 1
+        let run_len = (ctrl & 0x7F).to_u64() + 1
+        let is_words = (ctrl & 0x80) != 0
+        for _ in 0..run_len {
+            if pts.len() >= count { break }
+            if is_words {
+                let .Some(d) = bloodbuzz.reader.read_u16(data, pos) else { break }
+                pos += 2
+                cur_pt += d.to_u64()
+            } else {
+                if pos >= end { break }
+                cur_pt += data[pos].to_u64()
+                pos += 1
+            }
+            pts.push(cur_pt)
+        }
+    }
+    (move pts, pos)
+}
+
+/// Unpack `count` gvar packed deltas from `data[pos..end]`.
+priv fn read_packed_deltas(data: [u8], pos_in: u64, end: u64, count: u64) -> (Vec<i32>, u64) {
+    let out: Vec<i32> = Vec.with_capacity(count)
+    let pos = pos_in
+    while out.len() < count && pos < end {
+        let ctrl = data[pos]
+        pos += 1
+        let run_len = (ctrl & 0x3F).to_u64() + 1
+        let is_zero = (ctrl & 0x80) != 0
+        let is_words = (ctrl & 0x40) != 0
+        for _ in 0..run_len {
+            if out.len() >= count { break }
+            if is_zero {
+                out.push(0)
+            } else if is_words {
+                let .Some(d) = bloodbuzz.reader.read_i16(data, pos) else { out.push(0); break }
+                pos += 2
+                out.push(d.to_i32())
+            } else {
+                if pos >= end { out.push(0); break }
+                let b = data[pos]
+                pos += 1
+                let v = if b >= 128 { b.to_i32() - 256 } else { b.to_i32() }
+                out.push(v)
+            }
+        }
+    }
+    (move out, pos)
+}
+
+/// Compute horizontal advance delta (unrounded f64) from `gvar` phantom points `(phantom[1].x - phantom[0].x)`.
+priv fn gvar_h_advance_delta_f(data: [u8], face_index: u32, gid: u32, coords: [i16]) -> f64 {
+    let .Some(gvar) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('g', 'v', 'a', 'r')) else {
+        return 0.0
+    }
+    let .Some(n_pts) = glyf_point_count(data, face_index, gid) else { return 0.0 }
+    let .Some(axis_count) = bloodbuzz.reader.read_u16(gvar, 4) else { return 0.0 }
+    let .Some(shared_tuple_count) = bloodbuzz.reader.read_u16(gvar, 6) else { return 0.0 }
+    let .Some(shared_tuples_off) = bloodbuzz.reader.read_u32(gvar, 8) else { return 0.0 }
+    let .Some(glyph_count) = bloodbuzz.reader.read_u16(gvar, 12) else { return 0.0 }
+    let .Some(flags) = bloodbuzz.reader.read_u16(gvar, 14) else { return 0.0 }
+    let .Some(data_arr_off) = bloodbuzz.reader.read_u32(gvar, 16) else { return 0.0 }
+    if gid >= glyph_count.to_u32() { return 0.0 }
+
+    let long_offs = (flags & 1) != 0
+    let g_off: u64 = 0
+    let g_end: u64 = 0
+    if long_offs {
+        let .Some(a) = bloodbuzz.reader.read_u32(gvar, 20 + gid.to_u64() * 4) else { return 0.0 }
+        let .Some(b) = bloodbuzz.reader.read_u32(gvar, 20 + (gid.to_u64() + 1) * 4) else { return 0.0 }
+        g_off = data_arr_off.to_u64() + a.to_u64()
+        g_end = data_arr_off.to_u64() + b.to_u64()
+    } else {
+        let .Some(a) = bloodbuzz.reader.read_u16(gvar, 20 + gid.to_u64() * 2) else { return 0.0 }
+        let .Some(b) = bloodbuzz.reader.read_u16(gvar, 20 + (gid.to_u64() + 1) * 2) else { return 0.0 }
+        g_off = data_arr_off.to_u64() + a.to_u64() * 2
+        g_end = data_arr_off.to_u64() + b.to_u64() * 2
+    }
+    if g_off >= g_end || g_end > gvar.len() { return 0.0 }
+
+    let .Some(tvc_raw) = bloodbuzz.reader.read_u16(gvar, g_off) else { return 0.0 }
+    let .Some(ser_off_rel) = bloodbuzz.reader.read_u16(gvar, g_off + 2) else { return 0.0 }
+    let has_shared_pts = (tvc_raw & 0x8000) != 0
+    let tuple_count = (tvc_raw & 0x0FFF).to_u64()
+    let total_pts = n_pts + 4
+    let ph0 = n_pts
+    let ph1 = n_pts + 1
+
+    let ser_pos = g_off + ser_off_rel.to_u64()
+    let shared_pts: Vec<u64> = []
+    if has_shared_pts {
+        let (sp, next_ser) = read_packed_points(gvar, ser_pos, g_end)
+        shared_pts = move sp
+        ser_pos = next_ser
+    }
+
+    let hdr_pos = g_off + 4
+    let ac = axis_count.to_u64()
+    let adv_delta: f64 = 0.0
+
+    for _ in 0..tuple_count {
+        let .Some(var_data_size) = bloodbuzz.reader.read_u16(gvar, hdr_pos) else { break }
+        let .Some(tuple_idx) = bloodbuzz.reader.read_u16(gvar, hdr_pos + 2) else { break }
+        hdr_pos += 4
+
+        let embedded_peak = (tuple_idx & 0x8000) != 0
+        let inter_region = (tuple_idx & 0x4000) != 0
+        let priv_pts = (tuple_idx & 0x2000) != 0
+        let shared_idx = (tuple_idx & 0x0FFF).to_u64()
+
+        let peak_off: u64 = 0
+        if embedded_peak {
+            peak_off = hdr_pos
+            hdr_pos += ac * 2
+        } else {
+            if shared_idx >= shared_tuple_count.to_u64() {
+                ser_pos += var_data_size.to_u64()
+                continue
+            }
+            peak_off = shared_tuples_off.to_u64() + shared_idx * ac * 2
+        }
+
+        let start_off: u64 = 0
+        let end_off: u64 = 0
+        if inter_region {
+            start_off = hdr_pos
+            hdr_pos += ac * 2
+            end_off = hdr_pos
+            hdr_pos += ac * 2
+        }
+
+        let cur_ser_start = ser_pos
+        let cur_ser_end = ser_pos + var_data_size.to_u64()
+        ser_pos = cur_ser_end
+        if cur_ser_end > g_end { break }
+
+        // Compute tuple scalar
+        let scalar: f64 = 1.0
+        for ai in 0..ac {
+            let .Some(peak_i16) = bloodbuzz.reader.read_i16(gvar, peak_off + ai * 2) else { scalar = 0.0; break }
+            let p = peak_i16.to_i32()
+            if p == 0 { continue }
+            let v: i32 = if ai < coords.len() { coords[ai].to_i32() } else { 0 }
+            if v == p { continue }
+            if !inter_region {
+                if v == 0 || (p > 0 && (v < 0 || v > p)) || (p < 0 && (v > 0 || v < p)) {
+                    scalar = 0.0
+                    break
+                }
+                scalar = scalar * v.to_f64() / p.to_f64()
+            } else {
+                let s = (bloodbuzz.reader.read_i16(gvar, start_off + ai * 2) ?? 0).to_i32()
+                let e = (bloodbuzz.reader.read_i16(gvar, end_off + ai * 2) ?? 0).to_i32()
+                if s > p || p > e || (s < 0 && e > 0 && p != 0) { continue }
+                if v <= s || v >= e { scalar = 0.0; break }
+                if v < p {
+                    scalar = scalar * (v - s).to_f64() / (p - s).to_f64()
+                } else {
+                    scalar = scalar * (e - v).to_f64() / (e - p).to_f64()
+                }
+            }
+        }
+        if scalar == 0.0 { continue }
+
+        // Decode point indices & X deltas for phantom points ph0 (LSB) and ph1 (RSB)
+        let dpos = cur_ser_start
+        let use_all = true
+        let active_pts: Vec<u64> = []
+        if priv_pts {
+            let (pp, np) = read_packed_points(gvar, dpos, cur_ser_end)
+            dpos = np
+            if !pp.is_empty() {
+                use_all = false
+                active_pts = move pp
+            }
+        } else if !shared_pts.is_empty() {
+            use_all = false
+            for k in 0..shared_pts.len() { active_pts.push(shared_pts[k]) }
+        }
+
+        let n_deltas = if use_all { total_pts } else { active_pts.len() }
+        let (dx, _) = read_packed_deltas(gvar, dpos, cur_ser_end, n_deltas)
+
+        let d_ph0: i32 = 0
+        let d_ph1: i32 = 0
+        if use_all {
+            if ph0 < dx.len() { d_ph0 = dx[ph0] }
+            if ph1 < dx.len() { d_ph1 = dx[ph1] }
+        } else {
+            for k in 0..active_pts.len() {
+                if k >= dx.len() { break }
+                if active_pts[k] == ph0 { d_ph0 = dx[k] }
+                if active_pts[k] == ph1 { d_ph1 = dx[k] }
+            }
+        }
+        adv_delta = adv_delta + (d_ph1 - d_ph0).to_f64() * scalar
+    }
+
+    adv_delta
+}
+
+@derive(Copy, Eq)
+pub struct GlyfYExtents {
+    pub y_min: f64
+    pub y_max: f64
+    pub hdr_ymax: f64
+    pub ph2_y_delta: f64
+}
+
+/// 1D IUP interpolation along a contour for untouched points.
+priv fn iup_contour_y(
+    orig_y: [f64],
+    deltas: [f64],
+    touched: [bool],
+    start: u64,
+    end_incl: u64,
+    mut out_deltas: Vec<f64>,
+) {
+    let first_t: u64 = end_incl + 1
+    for p in start..=end_incl {
+        if touched[p] { first_t = p; break }
+    }
+    if first_t > end_incl { return }
+    let last_t = first_t
+    for p in (first_t + 1)..=end_incl {
+        if touched[p] {
+            iup_segment_y(orig_y, deltas, last_t, p, start, end_incl, mut out_deltas)
+            last_t = p
+        }
+    }
+    if last_t == first_t {
+        let d = deltas[first_t]
+        for p in start..=end_incl {
+            if !touched[p] { out_deltas[p] = d }
+        }
+    } else {
+        iup_segment_y(orig_y, deltas, last_t, first_t, start, end_incl, mut out_deltas)
+    }
+}
+
+priv fn iup_segment_y(
+    orig_y: [f64],
+    deltas: [f64],
+    p1: u64,
+    p2: u64,
+    c_start: u64,
+    c_end: u64,
+    mut out_deltas: Vec<f64>,
+) {
+    let c1 = orig_y[p1]
+    let c2 = orig_y[p2]
+    let d1 = deltas[p1]
+    let d2 = deltas[p2]
+    let min_c = if c1 <= c2 { c1 } else { c2 }
+    let max_c = if c1 >= c2 { c1 } else { c2 }
+    let min_d = if c1 <= c2 { d1 } else { d2 }
+    let max_d = if c1 >= c2 { d1 } else { d2 }
+
+    let cur = if p1 == c_end { c_start } else { p1 + 1 }
+    while cur != p2 {
+        let c = orig_y[cur]
+        let interp = if c <= min_c {
+            min_d
+        } else if c >= max_c {
+            max_d
+        } else if max_c == min_c {
+            min_d
+        } else {
+            min_d + (max_d - min_d) * (c - min_c) / (max_c - min_c)
+        }
+        out_deltas[cur] = interp
+        cur = if cur == c_end { c_start } else { cur + 1 }
+    }
+}
+
+/// Read `glyf` Y extents `(y_min, y_max)` and `gvar` top phantom point (ph2) Y delta.
+pub fn glyf_y_extents(data: [u8], face_index: u32, gid: u32, vc: VarCoords) -> Option<GlyfYExtents> {
+    let .Some(head) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('h', 'e', 'a', 'd')) else { return .None }
+    let .Some(loca) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('l', 'o', 'c', 'a')) else { return .None }
+    let .Some(glyf) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('g', 'l', 'y', 'f')) else { return .None }
+    let .Some(loc_fmt) = bloodbuzz.reader.read_i16(head, 50) else { return .None }
+
+    let g_start: u64 = 0
+    let g_end: u64 = 0
+    if loc_fmt == 0 {
+        let .Some(a) = bloodbuzz.reader.read_u16(loca, gid.to_u64() * 2) else { return .None }
+        let .Some(b) = bloodbuzz.reader.read_u16(loca, (gid.to_u64() + 1) * 2) else { return .None }
+        g_start = a.to_u64() * 2
+        g_end = b.to_u64() * 2
+    } else {
+        let .Some(a) = bloodbuzz.reader.read_u32(loca, gid.to_u64() * 4) else { return .None }
+        let .Some(b) = bloodbuzz.reader.read_u32(loca, (gid.to_u64() + 1) * 4) else { return .None }
+        g_start = a.to_u64()
+        g_end = b.to_u64()
+    }
+    if g_start >= g_end || g_end > glyf.len() {
+        return .Some(GlyfYExtents { y_min: 0.0, y_max: 0.0, hdr_ymax: 0.0, ph2_y_delta: 0.0 })
+    }
+
+    let .Some(num_contours) = bloodbuzz.reader.read_i16(glyf, g_start) else { return .None }
+    let .Some(hdr_ymin) = bloodbuzz.reader.read_i16(glyf, g_start + 4) else { return .None }
+    let .Some(hdr_ymax) = bloodbuzz.reader.read_i16(glyf, g_start + 8) else { return .None }
+
+    if !vc.active || num_contours <= 0 {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    let .Some(gvar) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('g', 'v', 'a', 'r')) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+
+    // Decode simple glyph contours and Y coordinates
+    let nc = num_contours.to_u64()
+    let ends: Vec<u64> = Vec.with_capacity(nc)
+    for c in 0..nc {
+        let .Some(ep) = bloodbuzz.reader.read_u16(glyf, g_start + 10 + c * 2) else {
+            return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+        }
+        ends.push(ep.to_u64())
+    }
+    let n_pts = ends[nc - 1] + 1
+    let pos = g_start + 10 + nc * 2
+    let .Some(inst_len) = bloodbuzz.reader.read_u16(glyf, pos) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    pos += 2 + inst_len.to_u64()
+
+    let pflags: Vec<u8> = Vec.with_capacity(n_pts)
+    while pflags.len() < n_pts && pos < g_end {
+        let f = glyf[pos]
+        pos += 1
+        pflags.push(f)
+        if (f & 0x08) != 0 && pos < g_end {
+            let rep = glyf[pos].to_u64()
+            pos += 1
+            for _ in 0..rep {
+                if pflags.len() >= n_pts { break }
+                pflags.push(f)
+            }
+        }
+    }
+    if pflags.len() != n_pts {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+
+    // Skip X coordinates
+    for i in 0..n_pts {
+        let f = pflags[i]
+        if (f & 0x02) != 0 {
+            pos += 1
+        } else if (f & 0x10) == 0 {
+            pos += 2
+        }
+    }
+
+    // Read Y coordinates
+    let orig_y: Vec<f64> = Vec.with_capacity(n_pts)
+    let cur_y: i32 = 0
+    for i in 0..n_pts {
+        let f = pflags[i]
+        if (f & 0x04) != 0 {
+            if pos >= g_end { break }
+            let dy = glyf[pos].to_i32()
+            pos += 1
+            cur_y += if (f & 0x20) != 0 { dy } else { -dy }
+        } else if (f & 0x20) == 0 {
+            let dy = (bloodbuzz.reader.read_i16(glyf, pos) ?? 0).to_i32()
+            pos += 2
+            cur_y += dy
+        }
+        orig_y.push(cur_y.to_f64())
+    }
+    if orig_y.len() != n_pts {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+
+    // Apply gvar Y deltas to orig_y and ph2
+    let acc_y: Vec<f64> = Vec.with_capacity(n_pts)
+    for i in 0..n_pts { acc_y.push(orig_y[i]) }
+    let ph2_dy: f64 = 0.0
+
+    let .Some(axis_count) = bloodbuzz.reader.read_u16(gvar, 4) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    let .Some(shared_tuple_count) = bloodbuzz.reader.read_u16(gvar, 6) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    let .Some(shared_tuples_off) = bloodbuzz.reader.read_u32(gvar, 8) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    let .Some(glyph_count) = bloodbuzz.reader.read_u16(gvar, 12) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    let .Some(gflags) = bloodbuzz.reader.read_u16(gvar, 14) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    let .Some(data_arr_off) = bloodbuzz.reader.read_u32(gvar, 16) else {
+        return .Some(GlyfYExtents { y_min: hdr_ymin.to_f64(), y_max: hdr_ymax.to_f64(), hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: 0.0 })
+    }
+    if gid < glyph_count.to_u32() {
+        let long_offs = (gflags & 1) != 0
+        let gv_off: u64 = 0
+        let gv_end: u64 = 0
+        if long_offs {
+            let a = bloodbuzz.reader.read_u32(gvar, 20 + gid.to_u64() * 4) ?? 0
+            let b = bloodbuzz.reader.read_u32(gvar, 20 + (gid.to_u64() + 1) * 4) ?? 0
+            gv_off = data_arr_off.to_u64() + a.to_u64()
+            gv_end = data_arr_off.to_u64() + b.to_u64()
+        } else {
+            let a = bloodbuzz.reader.read_u16(gvar, 20 + gid.to_u64() * 2) ?? 0
+            let b = bloodbuzz.reader.read_u16(gvar, 20 + (gid.to_u64() + 1) * 2) ?? 0
+            gv_off = data_arr_off.to_u64() + a.to_u64() * 2
+            gv_end = data_arr_off.to_u64() + b.to_u64() * 2
+        }
+        if gv_off < gv_end && gv_end <= gvar.len() {
+            let tvc_raw = bloodbuzz.reader.read_u16(gvar, gv_off) ?? 0
+            let ser_off_rel = bloodbuzz.reader.read_u16(gvar, gv_off + 2) ?? 0
+            let has_shared_pts = (tvc_raw & 0x8000) != 0
+            let tuple_count = (tvc_raw & 0x0FFF).to_u64()
+            let total_pts = n_pts + 4
+            let ph2 = n_pts + 2
+            let ser_pos = gv_off + ser_off_rel.to_u64()
+            let shared_pts: Vec<u64> = []
+            if has_shared_pts {
+                let (sp, ns) = read_packed_points(gvar, ser_pos, gv_end)
+                shared_pts = move sp
+                ser_pos = ns
+            }
+            let hdr_pos = gv_off + 4
+            let ac = axis_count.to_u64()
+            let coords = vc.coords.view_of()
+
+            for _ in 0..tuple_count {
+                let .Some(var_data_size) = bloodbuzz.reader.read_u16(gvar, hdr_pos) else { break }
+                let .Some(tuple_idx) = bloodbuzz.reader.read_u16(gvar, hdr_pos + 2) else { break }
+                hdr_pos += 4
+                let embedded_peak = (tuple_idx & 0x8000) != 0
+                let inter_region = (tuple_idx & 0x4000) != 0
+                let priv_pts = (tuple_idx & 0x2000) != 0
+                let shared_idx = (tuple_idx & 0x0FFF).to_u64()
+
+                let peak_off: u64 = 0
+                if embedded_peak {
+                    peak_off = hdr_pos
+                    hdr_pos += ac * 2
+                } else {
+                    if shared_idx >= shared_tuple_count.to_u64() {
+                        ser_pos += var_data_size.to_u64()
+                        continue
+                    }
+                    peak_off = shared_tuples_off.to_u64() + shared_idx * ac * 2
+                }
+                let start_off: u64 = 0
+                let end_off: u64 = 0
+                if inter_region {
+                    start_off = hdr_pos
+                    hdr_pos += ac * 2
+                    end_off = hdr_pos
+                    hdr_pos += ac * 2
+                }
+                let cur_ser_start = ser_pos
+                let cur_ser_end = ser_pos + var_data_size.to_u64()
+                ser_pos = cur_ser_end
+                if cur_ser_end > gv_end { break }
+
+                let scalar: f64 = 1.0
+                for ai in 0..ac {
+                    let .Some(peak_i16) = bloodbuzz.reader.read_i16(gvar, peak_off + ai * 2) else { scalar = 0.0; break }
+                    let p = peak_i16.to_i32()
+                    if p == 0 { continue }
+                    let v: i32 = if ai < coords.len() { coords[ai].to_i32() } else { 0 }
+                    if v == p { continue }
+                    if !inter_region {
+                        if v == 0 || (p > 0 && (v < 0 || v > p)) || (p < 0 && (v > 0 || v < p)) {
+                            scalar = 0.0
+                            break
+                        }
+                        scalar = scalar * v.to_f64() / p.to_f64()
+                    } else {
+                        let s = (bloodbuzz.reader.read_i16(gvar, start_off + ai * 2) ?? 0).to_i32()
+                        let e = (bloodbuzz.reader.read_i16(gvar, end_off + ai * 2) ?? 0).to_i32()
+                        if s > p || p > e || (s < 0 && e > 0 && p != 0) { continue }
+                        if v <= s || v >= e { scalar = 0.0; break }
+                        if v < p {
+                            scalar = scalar * (v - s).to_f64() / (p - s).to_f64()
+                        } else {
+                            scalar = scalar * (e - v).to_f64() / (e - p).to_f64()
+                        }
+                    }
+                }
+                if scalar == 0.0 { continue }
+
+                let dpos = cur_ser_start
+                let use_all = true
+                let active_pts: Vec<u64> = []
+                if priv_pts {
+                    let (pp, np) = read_packed_points(gvar, dpos, cur_ser_end)
+                    dpos = np
+                    if !pp.is_empty() {
+                        use_all = false
+                        active_pts = move pp
+                    }
+                } else if !shared_pts.is_empty() {
+                    use_all = false
+                    for k in 0..shared_pts.len() { active_pts.push(shared_pts[k]) }
+                }
+
+                let n_deltas = if use_all { total_pts } else { active_pts.len() }
+                let (_, after_dx) = read_packed_deltas(gvar, dpos, cur_ser_end, n_deltas)
+                let (dy, _) = read_packed_deltas(gvar, after_dx, cur_ser_end, n_deltas)
+
+                if use_all {
+                    for p in 0..n_pts {
+                        if p < dy.len() { acc_y[p] = acc_y[p] + dy[p].to_f64() * scalar }
+                    }
+                    if ph2 < dy.len() { ph2_dy = ph2_dy + dy[ph2].to_f64() * scalar }
+                } else {
+                    let raw_d: Vec<f64> = Vec.with_capacity(n_pts)
+                    let touched: Vec<bool> = Vec.with_capacity(n_pts)
+                    for _ in 0..n_pts { raw_d.push(0.0); touched.push(false) }
+                    for k in 0..active_pts.len() {
+                        if k >= dy.len() { break }
+                        let pt = active_pts[k]
+                        if pt < n_pts {
+                            raw_d[pt] = dy[k].to_f64()
+                            touched[pt] = true
+                        } else if pt == ph2 {
+                            ph2_dy = ph2_dy + dy[k].to_f64() * scalar
+                        }
+                    }
+                    let iup_d: Vec<f64> = Vec.with_capacity(n_pts)
+                    for p in 0..n_pts { iup_d.push(raw_d[p]) }
+                    let c_start: u64 = 0
+                    for c in 0..nc {
+                        let c_end = ends[c]
+                        if c_end < n_pts && c_start <= c_end {
+                            iup_contour_y(orig_y.view_of(), raw_d.view_of(), touched.view_of(), c_start, c_end, mut iup_d)
+                        }
+                        c_start = c_end + 1
+                    }
+                    for p in 0..n_pts {
+                        acc_y[p] = acc_y[p] + iup_d[p] * scalar
+                    }
+                }
+            }
+        }
+    }
+
+    let ymin = acc_y[0]
+    let ymax = acc_y[0]
+    for p in 1..n_pts {
+        if acc_y[p] < ymin { ymin = acc_y[p] }
+        if acc_y[p] > ymax { ymax = acc_y[p] }
+    }
+    .Some(GlyfYExtents { y_min: ymin, y_max: ymax, hdr_ymax: hdr_ymax.to_f64(), ph2_y_delta: ph2_dy })
+}
+
+@derive(Copy, Eq)
+pub struct GlyphExtents {
+    pub x_bearing: i32
+    pub y_bearing: i32
+    pub width: i32
+    pub height: i32
+}
+
+/// Read scaled glyph ink extents from `glyf` (header bbox, matching HarfBuzz fallback extents).
+pub fn glyf_extents(
+    data: [u8],
+    face_index: u32,
+    gid: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+) -> Option<GlyphExtents> {
+    let .Some(head) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('h', 'e', 'a', 'd')) else { return .None }
+    let .Some(loca) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('l', 'o', 'c', 'a')) else { return .None }
+    let .Some(glyf) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('g', 'l', 'y', 'f')) else { return .None }
+    let .Some(loc_fmt) = bloodbuzz.reader.read_i16(head, 50) else { return .None }
+
+    let g_start: u64 = 0
+    let g_end: u64 = 0
+    if loc_fmt == 0 {
+        let .Some(a) = bloodbuzz.reader.read_u16(loca, gid.to_u64() * 2) else { return .None }
+        let .Some(b) = bloodbuzz.reader.read_u16(loca, (gid.to_u64() + 1) * 2) else { return .None }
+        g_start = a.to_u64() * 2
+        g_end = b.to_u64() * 2
+    } else {
+        let .Some(a) = bloodbuzz.reader.read_u32(loca, gid.to_u64() * 4) else { return .None }
+        let .Some(b) = bloodbuzz.reader.read_u32(loca, (gid.to_u64() + 1) * 4) else { return .None }
+        g_start = a.to_u64()
+        g_end = b.to_u64()
+    }
+    if g_start >= g_end || g_end > glyf.len() {
+        return .Some(GlyphExtents { x_bearing: 0, y_bearing: 0, width: 0, height: 0 })
+    }
+    let .Some(x_min) = bloodbuzz.reader.read_i16(glyf, g_start + 2) else { return .None }
+    let .Some(y_min) = bloodbuzz.reader.read_i16(glyf, g_start + 4) else { return .None }
+    let .Some(x_max) = bloodbuzz.reader.read_i16(glyf, g_start + 6) else { return .None }
+    let .Some(y_max) = bloodbuzz.reader.read_i16(glyf, g_start + 8) else { return .None }
+
+    let sx1 = bloodbuzz.metrics.scale_x(m, x_min.to_i32())
+    let sx2 = bloodbuzz.metrics.scale_x(m, x_max.to_i32())
+    let sy1 = bloodbuzz.metrics.scale_y(m, y_max.to_i32())
+    let sy2 = bloodbuzz.metrics.scale_y(m, y_min.to_i32())
+    .Some(GlyphExtents {
+        x_bearing: sx1,
+        y_bearing: sy1,
+        width: sx2 - sx1,
+        height: sy2 - sy1,
+    })
+}

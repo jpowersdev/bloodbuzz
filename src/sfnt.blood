@@ -1,0 +1,57 @@
+namespace bloodbuzz.sfnt
+
+@derive(Copy, Eq)
+pub struct TableSpan {
+    pub offset: u64
+    pub length: u64
+}
+
+/// Locate the byte offset of the SFNT table directory for `face_index`.
+/// Supports standard SFNT (0x00010000, 'OTTO', 'true', 'typ1') and TTC ('ttcf').
+pub fn face_offset(data: [u8], face_index: u32) -> Option<u64> {
+    let .Some(magic) = bloodbuzz.reader.read_u32(data, 0) else { return .None }
+    let ttcf = bloodbuzz.reader.tag('t', 't', 'c', 'f')
+    if magic == ttcf {
+        let .Some(num_fonts) = bloodbuzz.reader.read_u32(data, 8) else { return .None }
+        if face_index >= num_fonts { return .None }
+        let off_pos = 12 + face_index.to_u64() * 4
+        let .Some(off) = bloodbuzz.reader.read_u32(data, off_pos) else { return .None }
+        return .Some(off.to_u64())
+    }
+    if face_index != 0 { return .None }
+    // Valid SFNT magic values: 0x00010000, 'OTTO', 'true', 'typ1'
+    let otto = bloodbuzz.reader.tag('O', 'T', 'T', 'O')
+    let true_tag = bloodbuzz.reader.tag('t', 'r', 'u', 'e')
+    let typ1 = bloodbuzz.reader.tag('t', 'y', 'p', '1')
+    if magic == 0x00010000 || magic == otto || magic == true_tag || magic == typ1 {
+        return .Some(0)
+    }
+    .None
+}
+
+/// Find a table's `(offset, length)` inside the font file.
+pub fn find_table_span(data: [u8], face_index: u32, want_tag: u32) -> Option<TableSpan> {
+    let .Some(base) = face_offset(data, face_index) else { return .None }
+    let .Some(num_tables) = bloodbuzz.reader.read_u16(data, base + 4) else { return .None }
+    let records_off = base + 12
+    let n = num_tables.to_u64()
+    for i in 0..n {
+        let rec = records_off + i * 16
+        let .Some(t) = bloodbuzz.reader.read_u32(data, rec) else { return .None }
+        if t == want_tag {
+            let .Some(off) = bloodbuzz.reader.read_u32(data, rec + 8) else { return .None }
+            let .Some(len) = bloodbuzz.reader.read_u32(data, rec + 12) else { return .None }
+            let off64 = off.to_u64()
+            let len64 = len.to_u64()
+            if off64 > data.len() || len64 > data.len() - off64 { return .None }
+            return .Some(TableSpan { offset: off64, length: len64 })
+        }
+    }
+    .None
+}
+
+/// Return a zero-copy byte slice for the requested table tag.
+pub fn find_table(data: [u8], face_index: u32, want_tag: u32) -> Option<[u8]> {
+    let .Some(span) = find_table_span(data, face_index, want_tag) else { return .None }
+    bloodbuzz.reader.slice_range(data, span.offset, span.length)
+}

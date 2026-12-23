@@ -1,0 +1,764 @@
+namespace bloodbuzz.buffer
+
+pub const GLYPH_FLAG_UNSAFE_TO_BREAK: u32 = 1
+pub const GLYPH_FLAG_UNSAFE_TO_CONCAT: u32 = 2
+pub const GLYPH_FLAG_SAFE_TO_INSERT_TATWEEL: u32 = 4
+pub const GLYPH_FLAG_DEFINED_BITS: u32 = 7
+
+pub const AUTO_MASK_FRAC: u32 = 1
+pub const AUTO_MASK_NUMR: u32 = 2
+pub const AUTO_MASK_DNOM: u32 = 4
+
+@derive(Copy, Eq)
+pub struct GlyphInfo {
+    pub glyph_id: u32 = 0
+    pub cluster: u32 = 0
+    pub mask: u32 = 0
+    pub codepoint: u32 = 0
+    pub flags: u32 = 0
+    pub lig_props: u8 = 0
+    pub joining_action: u8 = 7
+    pub syllable: u8 = 0
+    pub category: u8 = 0
+    pub position: u8 = 0
+    pub space_type: u8 = 0
+    pub gdef_class: u8 = 0xFF
+    pub is_default_ignorable: bool = false
+    pub is_hidden: bool = false
+    pub is_substituted: bool = false
+    pub sub_flag: bool = false
+    pub is_ligated: bool = false
+    pub is_multiplied: bool = false
+    pub is_aat_deleted: bool = false
+    pub is_continuation: bool = false
+    pub is_unmatched_vs: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct GlyphPosition {
+    pub x_advance: i32 = 0
+    pub y_advance: i32 = 0
+    pub x_offset: i32 = 0
+    pub y_offset: i32 = 0
+    pub attach_chain: i16 = 0
+    pub attach_type: u8 = 0
+}
+
+pub struct Buffer {
+    pub infos: Vec<GlyphInfo> = []
+    pub pos: Vec<GlyphPosition> = []
+    pub next_lig_id: u8 = 1
+    pub has_broken_syllable: bool = false
+    pub has_aat_deleted: bool = false
+    pub has_gpos_attachment: bool = false
+    pub random_state: u32 = 1
+    pub cluster_level: u32 = 0
+    pub produce_flags: bool = true
+    pub produce_unsafe_to_concat: bool = false
+    pub produce_safe_to_insert_tatweel: bool = false
+}
+
+pub const MAX_SYLLABLE_LENGTH: u64 = 64
+
+/// HarfBuzz `lig_props` encoding: bits 5..7 = lig_id (1..7), bit 4 = IS_LIG_BASE (0x10), bits 0..3 = lig_comp / lig_num_comps.
+pub const IS_LIG_BASE: u8 = 0x10
+
+/// Allocate a fresh 3-bit ligature ID (1..7, wrapping to 1, matching HarfBuzz `allocate_lig_id`).
+pub fn alloc_lig_id(mut buf: Buffer) -> u8 {
+    let id = buf.next_lig_id & 0x07
+    let out = if id == 0 { 1u8 } else { id }
+    let nxt = (out + 1) & 0x07
+    buf.next_lig_id = if nxt == 0 { 1u8 } else { nxt }
+    out
+}
+
+pub fn make_lig_props_for_ligature(lig_id: u8, lig_num_comps: u8) -> u8 {
+    ((lig_id & 0x07) << 5) | IS_LIG_BASE | (lig_num_comps & 0x0F)
+}
+
+pub fn make_lig_props_for_mark(lig_id: u8, lig_comp: u8) -> u8 {
+    ((lig_id & 0x07) << 5) | (lig_comp & 0x0F)
+}
+
+pub fn make_lig_props_for_component(comp: u8) -> u8 {
+    comp & 0x0F
+}
+
+pub fn get_lig_id(info: GlyphInfo) -> u8 {
+    info.lig_props >> 5
+}
+
+pub fn ligated_internal(info: GlyphInfo) -> bool {
+    (info.lig_props & IS_LIG_BASE) != 0
+}
+
+pub fn get_lig_comp(info: GlyphInfo) -> u8 {
+    if ligated_internal(info) { 0u8 } else { info.lig_props & 0x0F }
+}
+
+pub fn get_lig_num_comps(info: GlyphInfo) -> u8 {
+    if info.is_ligated && ligated_internal(info) {
+        info.lig_props & 0x0F
+    } else {
+        1u8
+    }
+}
+
+pub fn get_lig_num_comps_in_ligation(info: GlyphInfo) -> u8 {
+    if info.is_multiplied && get_lig_comp(info) != 0 {
+        0u8
+    } else {
+        get_lig_num_comps(info)
+    }
+}
+
+/// Find minimum cluster value in `buf.infos[start..end)` (matching HarfRust `_infos_find_min_cluster`).
+priv fn find_min_cluster(buf: Buffer, start: u64, end: u64) -> u32 {
+    if start >= end || end > buf.infos.len() { return std.u32.MAX }
+    let cl = buf.infos[start].cluster
+    let last_cl = buf.infos[end - 1].cluster
+    if last_cl < cl { cl = last_cl }
+    if buf.cluster_level == 2 {
+        for i in start..end {
+            if buf.infos[i].cluster < cl { cl = buf.infos[i].cluster }
+        }
+    }
+    cl
+}
+
+/// Set `flag_mask` on `buf.infos[start..end)` skipping glyphs with `cluster == min_cluster` (HarfRust `set_cluster_flags`).
+priv fn set_cluster_flags(mut buf: Buffer, start: u64, end: u64, min_cluster: u32, flag_mask: u32) {
+    if start >= end || end > buf.infos.len() { return }
+    let cl_first = buf.infos[start].cluster
+    let cl_last = buf.infos[end - 1].cluster
+    if buf.cluster_level == 2 || (min_cluster != cl_first && min_cluster != cl_last) {
+        for i in start..end {
+            if buf.infos[i].cluster != min_cluster {
+                buf.infos[i].flags = buf.infos[i].flags | flag_mask
+            }
+        }
+        return
+    }
+    if min_cluster == cl_first {
+        let i = end
+        while i > start {
+            i -= 1
+            if buf.infos[i].cluster == cl_first { break }
+            if buf.infos[i].cluster != min_cluster {
+                buf.infos[i].flags = buf.infos[i].flags | flag_mask
+            }
+        }
+    } else {
+        let i = start
+        while i < end {
+            if buf.infos[i].cluster == cl_last { break }
+            if buf.infos[i].cluster != min_cluster {
+                buf.infos[i].flags = buf.infos[i].flags | flag_mask
+            }
+            i += 1
+        }
+    }
+}
+
+/// Mark `[start..end)` unsafe to break (sets `UNSAFE_TO_BREAK | UNSAFE_TO_CONCAT`, skipping minimum cluster).
+pub fn unsafe_to_break(mut buf: Buffer, start: u64, end_in: u64) {
+    if !buf.produce_flags { return }
+    let n = buf.infos.len()
+    let end = if end_in < n { end_in } else { n }
+    if end <= start || end - start > 255 || end - start < 2 { return }
+    let min_cl = find_min_cluster(buf, start, end)
+    set_cluster_flags(mut buf, start, end, min_cl, GLYPH_FLAG_UNSAFE_TO_BREAK | GLYPH_FLAG_UNSAFE_TO_CONCAT)
+}
+
+/// Mark entire buffer unsafe to break (no 255-glyph limit, matching `unsafe_to_break(None, None)`).
+pub fn unsafe_to_break_all(mut buf: Buffer) {
+    if !buf.produce_flags { return }
+    let n = buf.infos.len()
+    if n < 2 { return }
+    let min_cl = find_min_cluster(buf, 0, n)
+    set_cluster_flags(mut buf, 0, n, min_cl, GLYPH_FLAG_UNSAFE_TO_BREAK | GLYPH_FLAG_UNSAFE_TO_CONCAT)
+}
+
+/// Mark `[start..end)` unsafe to concat (non-interior; only when `produce_unsafe_to_concat` is enabled).
+pub fn unsafe_to_concat(mut buf: Buffer, start: u64, end_in: u64) {
+    if !buf.produce_unsafe_to_concat { return }
+    let n = buf.infos.len()
+    let end = if end_in < n { end_in } else { n }
+    if end <= start || end - start > 255 { return }
+    for i in start..end {
+        buf.infos[i].flags = buf.infos[i].flags | GLYPH_FLAG_UNSAFE_TO_CONCAT
+    }
+}
+
+/// Mark entire buffer unsafe to concat (no 255-glyph limit, matching `unsafe_to_concat(None, None)`).
+pub fn unsafe_to_concat_all(mut buf: Buffer) {
+    if !buf.produce_unsafe_to_concat { return }
+    for i in 0..buf.infos.len() {
+        buf.infos[i].flags = buf.infos[i].flags | GLYPH_FLAG_UNSAFE_TO_CONCAT
+    }
+}
+
+/// Mark `[start..end)` safe to insert tatweel (or unsafe to break when `produce_safe_to_insert_tatweel` is off).
+pub fn safe_to_insert_tatweel(mut buf: Buffer, start: u64, end_in: u64) {
+    if !buf.produce_flags { return }
+    if !buf.produce_safe_to_insert_tatweel {
+        unsafe_to_break(mut buf, start, end_in)
+        return
+    }
+    let n = buf.infos.len()
+    let end = if end_in < n { end_in } else { n }
+    if end <= start || end - start > 255 || end - start < 2 { return }
+    let min_cl = find_min_cluster(buf, start, end)
+    set_cluster_flags(mut buf, start, end, min_cl, GLYPH_FLAG_SAFE_TO_INSERT_TATWEEL)
+}
+
+/// Propagate cluster-level glyph flags across each cluster (matching HarfRust `shape.rs:883-941`).
+pub fn propagate_flags(mut buf: Buffer) {
+    let n = buf.infos.len()
+    if n == 0 { return }
+    let and_mask = GLYPH_FLAG_DEFINED_BITS
+    if !buf.produce_unsafe_to_concat {
+        and_mask = and_mask & (0xFFFFFFFFu32 ^ GLYPH_FLAG_UNSAFE_TO_CONCAT)
+    }
+    let start: u64 = 0
+    while start < n {
+        let cl = buf.infos[start].cluster
+        let end = start + 1
+        while end < n && buf.infos[end].cluster == cl {
+            end += 1
+        }
+        let f: u32 = 0
+        for i in start..end {
+            f = f | buf.infos[i].flags
+        }
+        f = f & GLYPH_FLAG_DEFINED_BITS
+        if buf.produce_safe_to_insert_tatweel {
+            if (f & GLYPH_FLAG_UNSAFE_TO_BREAK) != 0 {
+                f = f & (0xFFFFFFFFu32 ^ GLYPH_FLAG_SAFE_TO_INSERT_TATWEEL)
+            }
+            if (f & GLYPH_FLAG_SAFE_TO_INSERT_TATWEEL) != 0 {
+                f = f | GLYPH_FLAG_UNSAFE_TO_BREAK | GLYPH_FLAG_UNSAFE_TO_CONCAT
+            }
+        }
+        f = f & and_mask
+        for i in start..end {
+            buf.infos[i].flags = f
+        }
+        start = end
+    }
+}
+
+/// Merge clusters across `[start..end)` (setting all to the minimum cluster value,
+/// and extending across adjacent glyphs sharing the boundary cluster values).
+pub fn merge_clusters(mut buf: Buffer, start_in: u64, end_in: u64) {
+    let n = buf.infos.len()
+    if end_in <= start_in + 1 || start_in >= n { return }
+    if buf.cluster_level == 2 {
+        unsafe_to_break(mut buf, start_in, end_in)
+        return
+    }
+    let end = if end_in > n { n } else { end_in }
+    let start = start_in
+
+    // Extend start backward / end forward while cluster matches boundary (matching HarfBuzz)
+    let first_cl = buf.infos[start].cluster
+    while start > 0 && buf.infos[start - 1].cluster == first_cl {
+        start -= 1
+    }
+    let last_cl = buf.infos[end - 1].cluster
+    while end < n && buf.infos[end].cluster == last_cl {
+        end += 1
+    }
+
+    let min_cl = buf.infos[start].cluster
+    for i in (start + 1)..end {
+        if buf.infos[i].cluster < min_cl {
+            min_cl = buf.infos[i].cluster
+        }
+    }
+    for i in start..end {
+        if buf.infos[i].cluster != min_cl {
+            buf.infos[i].flags = 0
+        }
+        buf.infos[i].cluster = min_cl
+    }
+}
+
+/// Reverse `buf.infos[start..end)` in place.
+pub fn reverse_range(mut buf: Buffer, start: u64, end: u64) {
+    if end <= start + 1 || end > buf.infos.len() { return }
+    let i = start
+    let j = end - 1
+    while i < j {
+        let tmp = buf.infos[i]
+        buf.infos[i] = buf.infos[j]
+        buf.infos[j] = tmp
+        i += 1
+        j -= 1
+    }
+}
+
+/// Rotate `buf.infos[start..end)` left by `k` elements.
+pub fn rotate_left(mut buf: Buffer, start: u64, end: u64, k_in: u64) {
+    if end <= start + 1 || end > buf.infos.len() { return }
+    let len = end - start
+    let k = k_in % len
+    if k == 0 { return }
+    reverse_range(mut buf, start, start + k)
+    reverse_range(mut buf, start + k, end)
+    reverse_range(mut buf, start, end)
+}
+
+/// Rotate `buf.infos[start..end)` right by `k` elements.
+pub fn rotate_right(mut buf: Buffer, start: u64, end: u64, k_in: u64) {
+    if end <= start + 1 || end > buf.infos.len() { return }
+    let len = end - start
+    let k = k_in % len
+    if k == 0 { return }
+    rotate_left(mut buf, start, end, len - k)
+}
+
+/// Find end index of the syllable starting at `start` (capped at `MAX_SYLLABLE_LENGTH`).
+pub fn next_syllable(buf: Buffer, start: u64) -> u64 {
+    let n = buf.infos.len()
+    if start >= n { return start }
+    let syl = buf.infos[start].syllable
+    let limit = if start + MAX_SYLLABLE_LENGTH < n { start + MAX_SYLLABLE_LENGTH } else { n }
+    let i = start + 1
+    while i < limit && buf.infos[i].syllable == syl {
+        i += 1
+    }
+    i
+}
+
+/// Remove all glyphs marked `is_aat_deleted` (with HarfBuzz `delete_glyphs_inplace` cluster merging).
+pub fn delete_aat_deleted_glyphs(mut buf: Buffer) {
+    if !buf.has_aat_deleted { return }
+    let n = buf.infos.len()
+    let has_pos = buf.pos.len() == n
+    let out_infos: Vec<GlyphInfo> = Vec.with_capacity(n)
+    let out_pos: Vec<GlyphPosition> = if has_pos { Vec.with_capacity(n) } else { [] }
+    let pending_fwd_cluster: Option<u32> = .None
+
+    for i in 0..n {
+        let info = buf.infos[i]
+        if info.is_aat_deleted {
+            let del_cl = info.cluster
+            let next_same = (i + 1 < n) && (buf.infos[i + 1].cluster == del_cl)
+            if !next_same {
+                if !out_infos.is_empty() {
+                    let old_cl = out_infos[out_infos.len() - 1].cluster
+                    if del_cl < old_cl {
+                        let k = out_infos.len()
+                        while k > 0 && out_infos[k - 1].cluster == old_cl {
+                            k -= 1
+                            out_infos[k].cluster = del_cl
+                        }
+                    }
+                } else if pending_fwd_cluster is .Some(pc) {
+                    if del_cl < pc { pending_fwd_cluster = .Some(del_cl) }
+                } else {
+                    pending_fwd_cluster = .Some(del_cl)
+                }
+            }
+            continue
+        }
+        if pending_fwd_cluster is .Some(pc) {
+            let orig_cl = info.cluster
+            if pc < orig_cl {
+                info.cluster = pc
+                let k = i + 1
+                while k < n && buf.infos[k].cluster == orig_cl {
+                    buf.infos[k].cluster = pc
+                    k += 1
+                }
+            }
+            pending_fwd_cluster = .None
+        }
+        out_infos.push(info)
+        if has_pos {
+            out_pos.push(buf.pos[i])
+        }
+    }
+    buf.infos = move out_infos
+    if has_pos {
+        buf.pos = move out_pos
+    }
+    buf.has_aat_deleted = false
+}
+
+/// Reverse grapheme clusters in `buf.infos` (matching HarfBuzz `reverse_graphemes`).
+pub fn reverse_graphemes(mut buf: Buffer) {
+    let n = buf.infos.len()
+    if n <= 1 { return }
+    let start: u64 = 0
+    let i: u64 = 1
+    while i < n {
+        if !buf.infos[i].is_continuation {
+            reverse_range(mut buf, start, i)
+            start = i
+        }
+        i += 1
+    }
+    reverse_range(mut buf, start, n)
+    reverse(mut buf)
+}
+
+/// Reverse infos (and positions if populated) in place for RTL visual ordering.
+@overflow(wrap)
+pub fn reverse(mut buf: Buffer) {
+    let n = buf.infos.len()
+    if n <= 1 { return }
+    let i: u64 = 0
+    let j: u64 = n - 1
+    while i < j {
+        let tmp = buf.infos[i]
+        buf.infos[i] = buf.infos[j]
+        buf.infos[j] = tmp
+        if i < buf.pos.len() && j < buf.pos.len() {
+            let ptmp = buf.pos[i]
+            buf.pos[i] = buf.pos[j]
+            buf.pos[j] = ptmp
+        }
+        i += 1
+        j -= 1
+    }
+}
+
+priv fn push_hex_u32(mut out: std.bytes.Bytes, v: u32) {
+    let digits = "0123456789ABCDEF"
+    let tmp: Vec<u8> = []
+    let cur = v
+    if cur == 0 {
+        out.push_byte('0')
+        return
+    }
+    while cur > 0 {
+        tmp.push(digits.byte((cur & 0xF).to_u64()))
+        cur = cur >> 4
+    }
+    let k = tmp.len()
+    while k > 0 {
+        k -= 1
+        out.push_byte(tmp[k])
+    }
+}
+
+priv fn push_u32_fast(mut out: std.bytes.Bytes, v: u32) {
+    if v < 10 {
+        out.push_byte((48u32 + v).to_u8())
+        return
+    }
+    if v < 100 {
+        let q = v / 10
+        out.push_byte((48u32 + q).to_u8())
+        out.push_byte((48u32 + (v - q * 10)).to_u8())
+        return
+    }
+    if v < 1000 {
+        let q1 = v / 100
+        let r1 = v - q1 * 100
+        let q2 = r1 / 10
+        out.push_byte((48u32 + q1).to_u8())
+        out.push_byte((48u32 + q2).to_u8())
+        out.push_byte((48u32 + (r1 - q2 * 10)).to_u8())
+        return
+    }
+    if v < 10000 {
+        let q1 = v / 1000
+        let r1 = v - q1 * 1000
+        let q2 = r1 / 100
+        let r2 = r1 - q2 * 100
+        let q3 = r2 / 10
+        out.push_byte((48u32 + q1).to_u8())
+        out.push_byte((48u32 + q2).to_u8())
+        out.push_byte((48u32 + q3).to_u8())
+        out.push_byte((48u32 + (r2 - q3 * 10)).to_u8())
+        return
+    }
+    out.push_u64(v.to_u64())
+}
+
+priv fn push_i32_fast(mut out: std.bytes.Bytes, v: i32) {
+    if v >= 0 {
+        push_u32_fast(mut out, v.to_u32())
+        return
+    }
+    if v > -2147483648 {
+        out.push_byte('-')
+        push_u32_fast(mut out, (-v).to_u32())
+        return
+    }
+    out.push_i64(v.to_i64())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn stage_u32(mut st: [u8; 256], mut slen: u64, v: u32) {
+    if v < 10 {
+        st[slen] = (48u32 + v).to_u8()
+        slen += 1
+        return
+    }
+    if v < 100 {
+        let q = v / 10
+        st[slen] = (48u32 + q).to_u8()
+        st[slen + 1] = (48u32 + (v - q * 10)).to_u8()
+        slen += 2
+        return
+    }
+    if v < 1000 {
+        let q1 = v / 100
+        let r1 = v - q1 * 100
+        let q2 = r1 / 10
+        st[slen] = (48u32 + q1).to_u8()
+        st[slen + 1] = (48u32 + q2).to_u8()
+        st[slen + 2] = (48u32 + (r1 - q2 * 10)).to_u8()
+        slen += 3
+        return
+    }
+    if v < 10000 {
+        let q1 = v / 1000
+        let r1 = v - q1 * 1000
+        let q2 = r1 / 100
+        let r2 = r1 - q2 * 100
+        let q3 = r2 / 10
+        st[slen] = (48u32 + q1).to_u8()
+        st[slen + 1] = (48u32 + q2).to_u8()
+        st[slen + 2] = (48u32 + q3).to_u8()
+        st[slen + 3] = (48u32 + (r2 - q3 * 10)).to_u8()
+        slen += 4
+        return
+    }
+    let tmp: [u8; 10] = [0u8; 10]
+    let k: u64 = 0
+    let cur = v
+    while cur > 0 {
+        let q = cur / 10
+        tmp[k] = (48u32 + (cur - q * 10)).to_u8()
+        k += 1
+        cur = q
+    }
+    while k > 0 {
+        k -= 1
+        st[slen] = tmp[k]
+        slen += 1
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn stage_i32(mut st: [u8; 256], mut slen: u64, v: i32) {
+    if v >= 0 {
+        stage_u32(mut st, mut slen, v.to_u32())
+        return
+    }
+    if v > -2147483648 {
+        st[slen] = '-'
+        slen += 1
+        stage_u32(mut st, mut slen, (-v).to_u32())
+        return
+    }
+    // -2147483648
+    let s = "-2147483648"
+    for i in 0..11u64 {
+        st[slen] = s.byte(i)
+        slen += 1
+    }
+}
+
+/// Serialize shaped glyphs directly into `out` (zero intermediate String allocation).
+@overflow(wrap)
+pub fn serialize_into(buf: Buffer, font_data: [u8], cfg: bloodbuzz.options.ShapeConfig, mut out: std.bytes.Bytes) {
+    if buf.infos.is_empty() { return }
+    let n = buf.infos.len()
+    let has_pos = buf.pos.len() == n
+    let no_gnames = cfg.no_glyph_names
+    let show_cl = !cfg.no_clusters
+    let show_pos = has_pos && !cfg.no_positions
+    let show_adv = !cfg.no_advances
+    let show_fl = cfg.show_flags
+
+    // Ultra-fast dedicated path for canonical `--no-glyph-names` output:
+    // format into a 256-byte stack staging buffer and bulk-flush via `out.push_bytes`.
+    if no_gnames && show_cl && show_pos && show_adv && !show_fl {
+        let st: [u8; 256] = [0u8; 256]
+        let slen: u64 = 0
+        st[0] = '['
+        slen = 1
+        for i in 0..n {
+            if slen >= 192 {
+                out.push_bytes(st[0..slen])
+                slen = 0
+            }
+            if i > 0 {
+                st[slen] = '|'
+                slen += 1
+            }
+            stage_u32(mut st, mut slen, buf.infos[i].glyph_id)
+            st[slen] = '='
+            slen += 1
+            stage_u32(mut st, mut slen, buf.infos[i].cluster)
+            let dx = buf.pos[i].x_offset
+            let dy = buf.pos[i].y_offset
+            if dx != 0 || dy != 0 {
+                st[slen] = '@'
+                slen += 1
+                stage_i32(mut st, mut slen, dx)
+                st[slen] = ','
+                slen += 1
+                stage_i32(mut st, mut slen, dy)
+            }
+            st[slen] = '+'
+            slen += 1
+            stage_i32(mut st, mut slen, buf.pos[i].x_advance)
+            let ay = buf.pos[i].y_advance
+            if ay != 0 {
+                st[slen] = ','
+                slen += 1
+                stage_i32(mut st, mut slen, ay)
+            }
+        }
+        st[slen] = ']'
+        slen += 1
+        out.push_bytes(st[0..slen])
+        return
+    }
+
+    let x: i32 = 0
+    let y: i32 = 0
+    let has_pos_any = !buf.pos.is_empty()
+    let show_pos_any = has_pos_any && !cfg.no_positions
+    for i in 0..n {
+        let info = buf.infos[i]
+        let p = if i < buf.pos.len() { buf.pos[i] } else { GlyphPosition {} }
+        if i == 0 {
+            out.push_byte('[')
+        } else {
+            out.push_byte('|')
+        }
+
+        if no_gnames {
+            push_u32_fast(mut out, info.glyph_id)
+        } else {
+            if bloodbuzz.post.glyph_name(font_data, cfg.face_index, info.glyph_id) is .Some(name) {
+                out.push_str(name)
+            } else {
+                out.push_str("gid")
+                push_u32_fast(mut out, info.glyph_id)
+            }
+        }
+
+        if show_cl {
+            out.push_byte('=')
+            push_u32_fast(mut out, info.cluster)
+        }
+
+        if show_pos_any {
+            let dx = x + p.x_offset
+            let dy = y + p.y_offset
+            if dx != 0 || dy != 0 {
+                out.push_byte('@')
+                push_i32_fast(mut out, dx)
+                out.push_byte(',')
+                push_i32_fast(mut out, dy)
+            }
+            if show_adv {
+                out.push_byte('+')
+                push_i32_fast(mut out, p.x_advance)
+                if p.y_advance != 0 {
+                    out.push_byte(',')
+                    push_i32_fast(mut out, p.y_advance)
+                }
+            }
+        }
+
+        if show_fl {
+            let f = info.flags & GLYPH_FLAG_DEFINED_BITS
+            if f != 0 {
+                out.push_byte('#')
+                push_hex_u32(mut out, f)
+            }
+        }
+
+        if !show_adv {
+            x += p.x_advance
+            y += p.y_advance
+        }
+    }
+    out.push_byte(']')
+}
+
+/// Serialize shaped glyphs into canonical `hb-shape` bracketed format.
+pub fn serialize(buf: Buffer, font_data: [u8], cfg: bloodbuzz.options.ShapeConfig) -> str {
+    if buf.infos.is_empty() { return "" }
+    let out = std.bytes.Bytes.with_capacity(buf.infos.len() * 16)
+    serialize_into(buf, font_data, cfg, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Decode a UTF-8 byte slice into a reusable `Vec<u32>` (zero allocation after warmup).
+@overflow(wrap)
+pub fn decode_utf8_bytes_into(v: [u8], mut out: Vec<u32>) {
+    out.clear()
+    let n = v.len()
+    let i: u64 = 0
+    while i < n {
+        let b0 = v[i]
+        if b0 < 0x80u8 {
+            out.push(b0.to_u32())
+            i += 1
+        } else if (b0 & 0xE0u8) == 0xC0u8 && i + 1 < n {
+            let cp = ((b0 & 0x1Fu8).to_u32() << 6) | (v[i + 1] & 0x3Fu8).to_u32()
+            out.push(cp)
+            i += 2
+        } else if (b0 & 0xF0u8) == 0xE0u8 && i + 2 < n {
+            let cp = ((b0 & 0x0Fu8).to_u32() << 12) | ((v[i + 1] & 0x3Fu8).to_u32() << 6) | (v[i + 2] & 0x3Fu8).to_u32()
+            out.push(cp)
+            i += 3
+        } else if (b0 & 0xF8u8) == 0xF0u8 && i + 3 < n {
+            let cp = ((b0 & 0x07u8).to_u32() << 18) | ((v[i + 1] & 0x3Fu8).to_u32() << 12) | ((v[i + 2] & 0x3Fu8).to_u32() << 6) | (v[i + 3] & 0x3Fu8).to_u32()
+            out.push(cp)
+            i += 4
+        } else {
+            out.push(0xFFFDu32)
+            i += 1
+        }
+    }
+}
+
+/// Decode a UTF-8 `str` into a reusable `Vec<u32>` (zero allocation after warmup).
+pub fn decode_utf8_into(s: str, mut out: Vec<u32>) {
+    out.clear()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b0 = s.byte(i)
+        if b0 < 0x80u8 {
+            out.push(b0.to_u32())
+            i += 1
+        } else if (b0 & 0xE0u8) == 0xC0u8 && i + 1 < n {
+            let cp = ((b0 & 0x1Fu8).to_u32() << 6) | (s.byte(i + 1) & 0x3Fu8).to_u32()
+            out.push(cp)
+            i += 2
+        } else if (b0 & 0xF0u8) == 0xE0u8 && i + 2 < n {
+            let cp = ((b0 & 0x0Fu8).to_u32() << 12) | ((s.byte(i + 1) & 0x3Fu8).to_u32() << 6) | (s.byte(i + 2) & 0x3Fu8).to_u32()
+            out.push(cp)
+            i += 3
+        } else if (b0 & 0xF8u8) == 0xF0u8 && i + 3 < n {
+            let cp = ((b0 & 0x07u8).to_u32() << 18) | ((s.byte(i + 1) & 0x3Fu8).to_u32() << 12) | ((s.byte(i + 2) & 0x3Fu8).to_u32() << 6) | (s.byte(i + 3) & 0x3Fu8).to_u32()
+            out.push(cp)
+            i += 4
+        } else {
+            out.push(0xFFFDu32)
+            i += 1
+        }
+    }
+}
+
+/// Decode a UTF-8 `str` into Unicode scalar values (`Vec<u32>`).
+pub fn decode_utf8_codepoints(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(s.len())
+    decode_utf8_into(s, mut out)
+    out
+}

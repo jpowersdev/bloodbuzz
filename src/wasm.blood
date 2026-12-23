@@ -1,0 +1,417 @@
+namespace bloodbuzz.wasm
+
+@derive(std.Json)
+priv struct WasmRequest {
+    pub text: str = ""
+    pub options: str = ""
+}
+
+@derive(std.Json)
+priv struct WasmOkResponse {
+    pub ok: bool
+    pub output: str
+}
+
+@derive(std.Json)
+priv struct WasmErrResponse {
+    pub ok: bool
+    pub error: str
+}
+
+@derive(Copy, Eq)
+priv struct WasmFastReq {
+    pub text_s: u64 = 0
+    pub text_e: u64 = 0
+    pub opts_s: u64 = 0
+    pub opts_e: u64 = 0
+}
+
+priv struct WasmSessionInner {
+    pub font_len: u64 = 0
+    pub font_sig: u64 = 0
+    pub has_font: bool = false
+    pub opts_bytes: Vec<u8> = []
+    pub has_opts: bool = false
+    pub plan_cache: bloodbuzz.shape.ShapePlanCache = bloodbuzz.shape.ShapePlanCache {}
+    pub cps_scratch: Vec<u32> = []
+    pub out_scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Tiny 16-byte handle wrapper so `std.hot.box_take` / `box_put` moves only a `Vec` header per call.
+priv struct WasmSession {
+    pub inner: Vec<WasmSessionInner> = []
+}
+
+/// Fast zero-alloc JSON request scanner for `{"text":"...","options":"...","codepoints":[...]}`.
+/// Returns `.None` if any string field contains a backslash escape (caller falls back to `std.json.decode`).
+@overflow(wrap)
+priv fn parse_wasm_req_fast(v: [u8]) -> Option<WasmFastReq> {
+    let n = v.len()
+    let i: u64 = 0
+    while i < n && (v[i] == ' ' || v[i] == '\t' || v[i] == '\r' || v[i] == '\n') { i += 1 }
+    if i >= n || v[i] != '{' { return .None }
+    i += 1
+    let r = WasmFastReq {}
+    let has_text = false
+    while i < n {
+        while i < n && (v[i] == ' ' || v[i] == '\t' || v[i] == '\r' || v[i] == '\n' || v[i] == ',') { i += 1 }
+        if i >= n { return .None }
+        if v[i] == '}' {
+            if has_text { return .Some(r) }
+            return .None
+        }
+        if v[i] != '"' { return .None }
+        i += 1
+        let k_start = i
+        while i < n && v[i] != '"' {
+            if v[i] == '\\' { return .None }
+            i += 1
+        }
+        if i >= n { return .None }
+        let k_end = i
+        i += 1
+        while i < n && (v[i] == ' ' || v[i] == '\t') { i += 1 }
+        if i >= n || v[i] != ':' { return .None }
+        i += 1
+        while i < n && (v[i] == ' ' || v[i] == '\t') { i += 1 }
+        if i >= n { return .None }
+        if v[i] == '[' {
+            // Skip integer array (e.g. `codepoints`)
+            let depth: u32 = 1
+            i += 1
+            while i < n && depth > 0 {
+                if v[i] == '[' { depth += 1 }
+                else if v[i] == ']' { depth -= 1 }
+                else if v[i] == '"' { return .None }
+                i += 1
+            }
+            continue
+        }
+        if v[i] == '"' {
+            i += 1
+            let v_start = i
+            while i < n && v[i] != '"' {
+                if v[i] == '\\' { return .None }
+                i += 1
+            }
+            if i >= n { return .None }
+            let v_end = i
+            i += 1
+            let klen = k_end - k_start
+            if klen == 4 && v[k_start] == 't' && v[k_start + 1] == 'e' && v[k_start + 2] == 'x' && v[k_start + 3] == 't' {
+                r.text_s = v_start
+                r.text_e = v_end
+                has_text = true
+            } else if klen == 7 && v[k_start] == 'o' && v[k_start + 1] == 'p' && v[k_start + 6] == 's' {
+                r.opts_s = v_start
+                r.opts_e = v_end
+            }
+            continue
+        }
+        return .None
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn read_u64_le_at(b: [u8], off: u64) -> u64 {
+    b[off].to_u64() |
+    (b[off + 1].to_u64() << 8) |
+    (b[off + 2].to_u64() << 16) |
+    (b[off + 3].to_u64() << 24) |
+    (b[off + 4].to_u64() << 32) |
+    (b[off + 5].to_u64() << 40) |
+    (b[off + 6].to_u64() << 48) |
+    (b[off + 7].to_u64() << 56)
+}
+
+/// Exact content hash for small fonts (`<= 4096` bytes) and SFNT-directory + sample fingerprint for large fonts.
+@overflow(wrap)
+priv fn font_signature(b: [u8]) -> u64 {
+    let n = b.len()
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64 ^ n
+    if n <= 4096 {
+        let i: u64 = 0
+        while i + 8 <= n {
+            h = (h ^ read_u64_le_at(b, i)) * 0x1000_0000_01B3u64
+            i += 8
+        }
+        while i < n {
+            h = (h ^ b[i].to_u64()) * 0x1000_0000_01B3u64
+            i += 1
+        }
+        return h
+    }
+    if n > 16384 {
+        h = (h ^ read_u64_le_at(b, 0)) * 0x9E37_79B9_7F4A_7C15u64
+        h = (h ^ read_u64_le_at(b, 16)) * 0x9E37_79B9_7F4A_7C15u64
+        h = (h ^ read_u64_le_at(b, 64)) * 0x9E37_79B9_7F4A_7C15u64
+        h = (h ^ read_u64_le_at(b, 128)) * 0x9E37_79B9_7F4A_7C15u64
+        h = (h ^ read_u64_le_at(b, n >> 1)) * 0x9E37_79B9_7F4A_7C15u64
+        h = (h ^ read_u64_le_at(b, n - 16)) * 0x9E37_79B9_7F4A_7C15u64
+        return h
+    }
+    // Hash exact SFNT header + table directory (every table's checksum, offset & length) + body sample
+    let nt = ((b[4].to_u64() << 8) | b[5].to_u64())
+    let dir_end: u64 = 12 + nt * 16
+    if dir_end > 1024 { dir_end = 1024 }
+    if dir_end > n { dir_end = n }
+    let i: u64 = 0
+    while i + 8 <= dir_end {
+        h = (h ^ read_u64_le_at(b, i)) * 0x9E37_79B9_7F4A_7C15u64
+        i += 8
+    }
+    h = (h ^ read_u64_le_at(b, n >> 1)) * 0x9E37_79B9_7F4A_7C15u64
+    h = (h ^ read_u64_le_at(b, n - 16)) * 0x9E37_79B9_7F4A_7C15u64
+    h
+}
+
+@overflow(wrap)
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn push_json_escaped(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let clean = true
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '"' || b == '\\' || b < 0x20 {
+            clean = false
+            break
+        }
+    }
+    if clean {
+        out.push_str(s)
+        return
+    }
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(b)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn copy_bytes_out(src: [u8], mut out_buf: [u8]) -> u32 {
+    let n = src.len()
+    if n > out_buf.len() {
+        return n.to_u32()
+    }
+    for i in 0..n {
+        out_buf[i] = src[i]
+    }
+    n.to_u32()
+}
+
+priv fn write_str(s: str, mut out_buf: [u8]) -> u32 {
+    let n = s.len()
+    if n > out_buf.len() {
+        return n.to_u32()
+    }
+    for i in 0..n {
+        out_buf[i] = s.byte(i)
+    }
+    n.to_u32()
+}
+
+@overflow(wrap)
+priv fn finish_json_ok(mut out: std.bytes.Bytes, out_start: u64, skip_esc: bool, mut out_buf: [u8]) -> u32 {
+    if !skip_esc {
+        let out_end = out.len()
+        let needs_esc = false
+        {
+            let ov = out.view_of()
+            for k in out_start..out_end {
+                let b = ov[k]
+                if b == '"' || b == '\\' || b < 0x20 {
+                    needs_esc = true
+                    break
+                }
+            }
+        }
+        if needs_esc {
+            let raw_out = std.text.from_utf8_lossy(out.view_of()[out_start..out_end])
+            out.clear()
+            out.push_str("{\"ok\":true,\"output\":\"")
+            push_json_escaped(mut out, raw_out)
+        }
+    }
+    out.push_str("\"}")
+    copy_bytes_out(out.view_of(), mut out_buf)
+}
+
+priv fn shape_with_session(
+    mut sess: WasmSessionInner,
+    font_data: [u8],
+    req_data: [u8],
+    mut out_buf: [u8],
+    enable_cache: bool,
+) -> u32 {
+    let flen = font_data.len()
+    let fsig = if enable_cache { font_signature(font_data) } else { 0u64 }
+    let font_hit = enable_cache && sess.has_font && sess.font_len == flen && sess.font_sig == fsig
+
+    if parse_wasm_req_fast(req_data) is .Some(fr) {
+        let opts_slice = req_data[fr.opts_s..fr.opts_e]
+        let opts_hit = font_hit && sess.has_opts && sess.plan_cache.valid && bytes_eq(sess.opts_bytes.view_of(), opts_slice)
+        bloodbuzz.buffer.decode_utf8_bytes_into(req_data[fr.text_s..fr.text_e], mut sess.cps_scratch)
+
+        sess.out_scratch.clear()
+        sess.out_scratch.push_str("{\"ok\":true,\"output\":\"")
+        let out_start = sess.out_scratch.len()
+        if opts_hit {
+            bloodbuzz.shape.shape_bytes_cached_hit_into(
+                font_data,
+                sess.cps_scratch.view_of(),
+                mut sess.plan_cache,
+                mut sess.out_scratch,
+            )
+        } else {
+            let opts_str = std.text.from_utf8_lossy(opts_slice)
+            let fkey = if enable_cache {
+                let fkey_b = std.bytes.Bytes.with_capacity(32)
+                fkey_b.push_hex(fsig, 16, .Lower)
+                fkey_b.push_byte(':')
+                fkey_b.push_u64(flen)
+                std.text.from_utf8_lossy(fkey_b.view_of())
+            } else {
+                ""
+            }
+            bloodbuzz.shape.shape_bytes_cached_into(
+                fkey,
+                font_data,
+                sess.cps_scratch.view_of(),
+                opts_str,
+                mut sess.plan_cache,
+                mut sess.out_scratch,
+            )
+            if enable_cache {
+                if sess.plan_cache.valid && sess.plan_cache.font_key == fkey && sess.plan_cache.opts_str == opts_str {
+                    sess.font_len = flen
+                    sess.font_sig = fsig
+                    sess.has_font = true
+                    sess.opts_bytes.clear()
+                    for k in 0..opts_slice.len() { sess.opts_bytes.push(opts_slice[k]) }
+                    sess.has_opts = true
+                } else {
+                    sess.has_font = false
+                    sess.has_opts = false
+                }
+            }
+        }
+        let skip_esc = sess.plan_cache.valid && sess.plan_cache.raw_cfg.no_glyph_names
+        return finish_json_ok(mut sess.out_scratch, out_start, skip_esc, mut out_buf)
+    }
+
+    // Fallback for requests with JSON escape sequences (`\uXXXX`, `\"`, etc.)
+    let req_str = std.text.from_utf8_slice(req_data) catch {
+        std.Malformed { .. } => {
+            let err = std.json.encode(WasmErrResponse { ok: false, error: "invalid UTF-8 request" })
+            return write_str(err, mut out_buf)
+        }
+    }
+    let req = std.json.decode<WasmRequest>(req_str) catch {
+        std.json.Bad { .. } => {
+            let err = std.json.encode(WasmErrResponse { ok: false, error: "invalid JSON request" })
+            return write_str(err, mut out_buf)
+        }
+    }
+    let text_b = std.bytes.of_str(req.text)
+    let opts_b = std.bytes.of_str(req.options)
+    let opts_hit = font_hit && sess.has_opts && sess.plan_cache.valid && bytes_eq(sess.opts_bytes.view_of(), opts_b.view_of())
+    bloodbuzz.buffer.decode_utf8_bytes_into(text_b.view_of(), mut sess.cps_scratch)
+
+    sess.out_scratch.clear()
+    sess.out_scratch.push_str("{\"ok\":true,\"output\":\"")
+    let out_start = sess.out_scratch.len()
+    if opts_hit {
+        bloodbuzz.shape.shape_bytes_cached_hit_into(
+            font_data,
+            sess.cps_scratch.view_of(),
+            mut sess.plan_cache,
+            mut sess.out_scratch,
+        )
+    } else {
+        let fkey = if enable_cache {
+            let fkey_b = std.bytes.Bytes.with_capacity(32)
+            fkey_b.push_hex(fsig, 16, .Lower)
+            fkey_b.push_byte(':')
+            fkey_b.push_u64(flen)
+            std.text.from_utf8_lossy(fkey_b.view_of())
+        } else {
+            ""
+        }
+        bloodbuzz.shape.shape_bytes_cached_into(
+            fkey,
+            font_data,
+            sess.cps_scratch.view_of(),
+            req.options,
+            mut sess.plan_cache,
+            mut sess.out_scratch,
+        )
+        if enable_cache {
+            if sess.plan_cache.valid && sess.plan_cache.font_key == fkey && sess.plan_cache.opts_str == req.options {
+                sess.font_len = flen
+                sess.font_sig = fsig
+                sess.has_font = true
+                sess.opts_bytes.clear()
+                for k in 0..opts_b.len() { sess.opts_bytes.push(opts_b[k]) }
+                sess.has_opts = true
+            } else {
+                sess.has_font = false
+                sess.has_opts = false
+            }
+        }
+    }
+    let skip_esc = sess.plan_cache.valid && sess.plan_cache.raw_cfg.no_glyph_names
+    finish_json_ok(mut sess.out_scratch, out_start, skip_esc, mut out_buf)
+}
+
+/// Zero-unsafe freestanding WebAssembly shaping entrypoint (stateless single-call ABI).
+///
+/// Wasm ABI (slices cross as `(ptr: i32, len: i32)`):
+/// `bb_shape_into(font_ptr, font_len, req_ptr, req_len, out_ptr, out_cap) -> u32`
+@export("bb_shape_into")
+pub fn bb_shape_into(font_data: [u8], req_data: [u8], mut out_buf: [u8]) -> u32 {
+    let sess = WasmSessionInner {}
+    shape_with_session(mut sess, font_data, req_data, mut out_buf, false)
+}
+
+/// Allocate a reusable, zero-unsafe `ShapePlanCache` session handle for WebAssembly callers.
+@export("bb_cache_new")
+pub fn bb_cache_new() -> u64 {
+    let v: Vec<WasmSessionInner> = Vec.with_capacity(1)
+    v.push(WasmSessionInner {})
+    std.hot.box_new(WasmSession { inner: move v })
+}
+
+/// Shape using a persistent `ShapePlanCache` session handle (`bb_cache_new` / `bb_cache_free`).
+@export("bb_shape_cached_into")
+pub fn bb_shape_cached_into(handle: u64, font_data: [u8], req_data: [u8], mut out_buf: [u8]) -> u32 {
+    let sess = std.hot.box_take<WasmSession>(handle)
+    let n = shape_with_session(mut sess.inner[0], font_data, req_data, mut out_buf, true)
+    std.hot.box_put<WasmSession>(handle, move sess)
+    n
+}
+
+/// Free a session handle created by `bb_cache_new`.
+@export("bb_cache_free")
+pub fn bb_cache_free(handle: u64) {
+    std.hot.box_drop<WasmSession>(handle)
+}

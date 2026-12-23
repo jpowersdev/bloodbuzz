@@ -1,0 +1,122 @@
+namespace bloodbuzz.syllabic
+
+/// Insert dotted-circle (U+25CC) glyphs into broken syllables.
+/// Matches HarfRust `ot::shaper::syllabic::insert_dotted_circles`.
+pub fn insert_dotted_circles(
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+    broken_syllable_type: u8,
+    dottedcircle_category: u8,
+    has_repha: bool,
+    repha_category: u8,
+    has_dc_pos: bool,
+    dottedcircle_position: u8,
+    has_ra_halant: bool,
+    ra_category: u8,
+    halant_category: u8,
+) -> bool {
+    if cfg.do_not_insert_dotted_circle { return false }
+    if !buf.has_broken_syllable { return false }
+
+    let .Some(dc_gid) = bloodbuzz.cmap.map_nominal(cmap, sel, 0x25CC) else { return false }
+
+    let out: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(buf.infos.len() + 4)
+    let n = buf.infos.len()
+    let idx: u64 = 0
+    let last_syllable: u8 = 0
+    let inserted = false
+
+    while idx < n {
+        let syllable = buf.infos[idx].syllable
+        if last_syllable != syllable && (syllable & 0x0F) == broken_syllable_type {
+            last_syllable = syllable
+
+            let ginfo = bloodbuzz.buffer.GlyphInfo {
+                glyph_id: dc_gid,
+                cluster: buf.infos[idx].cluster,
+                mask: buf.infos[idx].mask,
+                codepoint: 0x25CC,
+                syllable: syllable,
+                category: dottedcircle_category,
+                position: if has_dc_pos { dottedcircle_position } else { 0 },
+                flags: buf.infos[idx].flags,
+                is_default_ignorable: false,
+            }
+
+            // Insert dottedcircle after possible Repha.
+            if has_repha {
+                while idx < n && buf.infos[idx].syllable == last_syllable && buf.infos[idx].category == repha_category {
+                    out.push(buf.infos[idx])
+                    idx += 1
+                }
+            }
+
+            // Likewise after a reph written as Ra + Halant.
+            if has_ra_halant && idx + 1 < n {
+                if buf.infos[idx].category == ra_category &&
+                   buf.infos[idx + 1].syllable == last_syllable &&
+                   buf.infos[idx + 1].category == halant_category {
+                    out.push(buf.infos[idx])
+                    out.push(buf.infos[idx + 1])
+                    idx += 2
+                }
+            }
+
+            out.push(ginfo)
+            inserted = true
+        } else {
+            out.push(buf.infos[idx])
+            idx += 1
+        }
+    }
+
+    buf.infos = move out
+    inserted
+}
+
+/// Record cuts when a syllable exceeds `MAX_SYLLABLE_LENGTH` (64).
+/// Matches HarfRust `ot::shaper::syllabic::record_syllable_cut`.
+pub fn record_syllable_cut(mut buf: bloodbuzz.buffer.Buffer, start_in: u64, end_in: u64) {
+    let n = buf.infos.len()
+    if end_in - start_in < bloodbuzz.buffer.MAX_SYLLABLE_LENGTH { return }
+    if start_in >= n || end_in >= n { return }
+    let syllable = buf.infos[start_in].syllable
+    if buf.infos[end_in].syllable != syllable { return }
+
+    let syllable_end = end_in
+    while syllable_end < n && buf.infos[syllable_end].syllable == syllable {
+        syllable_end += 1
+    }
+
+    let prev_serial: u8 = if start_in != 0 { buf.infos[start_in - 1].syllable >> 4 } else { 0 }
+    let last_serial: u8 = syllable >> 4
+
+    bloodbuzz.buffer.merge_clusters(mut buf, start_in, syllable_end)
+
+    let s0: u8 = 1
+    while s0 == prev_serial || s0 == last_serial { s0 += 1 }
+    let s1: u8 = s0 + 1
+    while s1 == prev_serial || s1 == last_serial { s1 += 1 }
+
+    let start = start_in
+    let j: u8 = 0
+    while syllable_end - start > bloodbuzz.buffer.MAX_SYLLABLE_LENGTH {
+        let end = start + bloodbuzz.buffer.MAX_SYLLABLE_LENGTH
+        let ser = if j == 0 { s0 } else { s1 }
+        let value = (ser << 4) | (syllable & 0x0F)
+        for i in start..end {
+            buf.infos[i].syllable = value
+        }
+        start = end
+        j = j ^ 1
+    }
+}
+
+/// Clear syllable byte on all glyphs in `buf`.
+pub fn clear_syllables(mut buf: bloodbuzz.buffer.Buffer) {
+    for i in 0..buf.infos.len() {
+        buf.infos[i].syllable = 0
+    }
+}

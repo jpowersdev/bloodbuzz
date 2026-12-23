@@ -1,0 +1,2258 @@
+namespace bloodbuzz.gpos
+
+pub const ATTACH_TYPE_MARK: u8 = 1
+pub const ATTACH_TYPE_CURSIVE: u8 = 2
+
+/// Compute byte size of an OpenType GPOS ValueRecord given `value_format`.
+pub fn value_record_size(fmt: u16) -> u64 {
+    if fmt == 0 { return 0 }
+    if fmt == 4 { return 2 }
+    let bits = fmt & 0x00FF
+    let count: u64 = 0
+    for b in 0..8u16 {
+        if (bits & (1u16 << b)) != 0 { count += 1 }
+    }
+    count * 2
+}
+
+/// Apply an OpenType ValueRecord at `off` (relative to subtable `soff`) to `pos`, including GDEF VariationIndex deltas.
+priv fn apply_value_record(
+    gpos: [u8],
+    soff: u64,
+    off: u64,
+    fmt: u16,
+    gdef: [u8],
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    mut p: bloodbuzz.buffer.GlyphPosition,
+) -> bool {
+    if fmt == 0 { return false }
+    let cur = off
+    let changed = false
+    if (fmt & 0x0001) != 0 {
+        if bloodbuzz.reader.read_i16(gpos, cur) is .Some(v) {
+            p.x_offset += bloodbuzz.metrics.scale_x(m, v.to_i32())
+            if v != 0 { changed = true }
+        }
+        cur += 2
+    }
+    if (fmt & 0x0002) != 0 {
+        if bloodbuzz.reader.read_i16(gpos, cur) is .Some(v) {
+            p.y_offset += bloodbuzz.metrics.scale_y(m, v.to_i32())
+            if v != 0 { changed = true }
+        }
+        cur += 2
+    }
+    if (fmt & 0x0004) != 0 {
+        if bloodbuzz.reader.read_i16(gpos, cur) is .Some(v) {
+            p.x_advance += bloodbuzz.metrics.scale_x(m, v.to_i32())
+            if v != 0 { changed = true }
+        }
+        cur += 2
+    }
+    if (fmt & 0x0008) != 0 {
+        if bloodbuzz.reader.read_i16(gpos, cur) is .Some(v) {
+            p.y_advance += bloodbuzz.metrics.scale_y(m, v.to_i32())
+            if v != 0 { changed = true }
+        }
+        cur += 2
+    }
+    if (fmt & 0x0010) != 0 {
+        if bloodbuzz.reader.read_u16(gpos, cur) is .Some(rel) {
+            if rel != 0 {
+                let d = bloodbuzz.var.gdef_variation_delta_f(gpos, soff + rel.to_u64(), gdef, vc)
+                if d != 0.0 { p.x_offset += bloodbuzz.metrics.scale_x_f(m, d); changed = true }
+            }
+        }
+        cur += 2
+    }
+    if (fmt & 0x0020) != 0 {
+        if bloodbuzz.reader.read_u16(gpos, cur) is .Some(rel) {
+            if rel != 0 {
+                let d = bloodbuzz.var.gdef_variation_delta_f(gpos, soff + rel.to_u64(), gdef, vc)
+                if d != 0.0 { p.y_offset += bloodbuzz.metrics.scale_y_f(m, d); changed = true }
+            }
+        }
+        cur += 2
+    }
+    if (fmt & 0x0040) != 0 {
+        if bloodbuzz.reader.read_u16(gpos, cur) is .Some(rel) {
+            if rel != 0 {
+                let d = bloodbuzz.var.gdef_variation_delta_f(gpos, soff + rel.to_u64(), gdef, vc)
+                if d != 0.0 { p.x_advance += bloodbuzz.metrics.scale_x_f(m, d); changed = true }
+            }
+        }
+        cur += 2
+    }
+    if (fmt & 0x0080) != 0 {
+        if bloodbuzz.reader.read_u16(gpos, cur) is .Some(rel) {
+            if rel != 0 {
+                let d = bloodbuzz.var.gdef_variation_delta_f(gpos, soff + rel.to_u64(), gdef, vc)
+                if d != 0.0 { p.y_advance -= bloodbuzz.metrics.scale_y_f(m, d); changed = true }
+            }
+        }
+    }
+    changed
+}
+
+@derive(Copy, Eq)
+priv struct Anchor {
+    pub x: f64
+    pub y: f64
+}
+
+priv fn read_anchor(gpos: [u8], off: u64, gdef: [u8], vc: bloodbuzz.var.VarCoords) -> Option<Anchor> {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, off) else { return .None }
+    if fmt < 1 || fmt > 3 { return .None }
+    let .Some(x) = bloodbuzz.reader.read_i16(gpos, off + 2) else { return .None }
+    let .Some(y) = bloodbuzz.reader.read_i16(gpos, off + 4) else { return .None }
+    let dx: f64 = 0.0
+    let dy: f64 = 0.0
+    if fmt == 3 && vc.active {
+        if bloodbuzz.reader.read_u16(gpos, off + 6) is .Some(xdev) {
+            if xdev != 0 { dx = bloodbuzz.var.gdef_variation_delta_f(gpos, off + xdev.to_u64(), gdef, vc) }
+        }
+        if bloodbuzz.reader.read_u16(gpos, off + 8) is .Some(ydev) {
+            if ydev != 0 { dy = bloodbuzz.var.gdef_variation_delta_f(gpos, off + ydev.to_u64(), gdef, vc) }
+        }
+    }
+    .Some(Anchor {
+        x: x.to_f64() + dx,
+        y: y.to_f64() + dy,
+    })
+}
+
+priv fn is_default_gpos_feature(tag: u32, is_vertical: bool) -> bool {
+    if tag == bloodbuzz.reader.tag('a', 'b', 'v', 'm') ||
+       tag == bloodbuzz.reader.tag('b', 'l', 'w', 'm') ||
+       tag == bloodbuzz.reader.tag('c', 'u', 'r', 's') ||
+       tag == bloodbuzz.reader.tag('d', 'i', 's', 't') ||
+       tag == bloodbuzz.reader.tag('m', 'a', 'r', 'k') ||
+       tag == bloodbuzz.reader.tag('m', 'k', 'm', 'k') {
+        return true
+    }
+    if is_vertical {
+        if tag == bloodbuzz.reader.tag('v', 'k', 'r', 'n') { return true }
+    } else {
+        if tag == bloodbuzz.reader.tag('k', 'e', 'r', 'n') { return true }
+    }
+    false
+}
+
+pub const ZWM_NONE: u8 = 0
+pub const ZWM_BY_GDEF_EARLY: u8 = 1
+pub const ZWM_BY_GDEF_LATE: u8 = 2
+
+/// Plan active GPOS lookups sorted in ascending lookup index order.
+priv fn plan_gpos_lookups(
+    gpos: [u8],
+    gdef: [u8],
+    cfg: bloodbuzz.options.ShapeConfig,
+    infos: [bloodbuzz.buffer.GlyphInfo],
+    iso_script: u32,
+    vc: bloodbuzz.var.VarCoords,
+) -> Vec<bloodbuzz.ot.PlannedLookup> {
+    let empty: Vec<bloodbuzz.ot.PlannedLookup> = []
+    let .Some(script_list_rel) = bloodbuzz.reader.read_u16(gpos, 4) else { return empty }
+    let .Some(feature_list_rel) = bloodbuzz.reader.read_u16(gpos, 6) else { return empty }
+    let script_list_off = script_list_rel.to_u64()
+    let feature_list_off = feature_list_rel.to_u64()
+
+    let is_hebr = (iso_script == bloodbuzz.reader.tag('H', 'e', 'b', 'r'))
+    let script_off_opt: Option<u64> = if is_hebr {
+        bloodbuzz.ot.select_exact_script_offset(gpos, script_list_off, bloodbuzz.reader.tag('h', 'e', 'b', 'r'))
+    } else {
+        if bloodbuzz.ot.select_script_for_iso(gpos, script_list_off, iso_script) is .Some(cs) {
+            Option.Some(cs.off)
+        } else {
+            Option.None
+        }
+    }
+    let .Some(script_off) = script_off_opt else { return empty }
+    let .Some(lang_off) = bloodbuzz.ot.select_lang_sys_offset(gpos, script_off, cfg) else { return empty }
+
+    let .Some(req_feat_idx) = bloodbuzz.reader.read_u16(gpos, lang_off + 2) else { return empty }
+    let .Some(feat_idx_count) = bloodbuzz.reader.read_u16(gpos, lang_off + 4) else { return empty }
+    let .Some(total_features) = bloodbuzz.reader.read_u16(gpos, feature_list_off) else { return empty }
+
+    let is_vertical = cfg.direction == .Ttb || cfg.direction == .Btt
+    let n_glyphs = infos.len()
+
+    let lang_feats: Vec<u16> = []
+    if req_feat_idx != 0xFFFF && req_feat_idx < total_features {
+        lang_feats.push(req_feat_idx)
+    }
+    for i in 0..feat_idx_count.to_u64() {
+        if bloodbuzz.reader.read_u16(gpos, lang_off + 6 + i * 2) is .Some(fi) {
+            if fi < total_features { lang_feats.push(fi) }
+        }
+    }
+
+    let lookup_map: Map<u16, bloodbuzz.ot.PlannedLookup> = Map.new()
+
+    for idx in 0..lang_feats.len() {
+        let fi = lang_feats[idx]
+        let frec = feature_list_off + 2 + fi.to_u64() * 6
+        let .Some(ftag) = bloodbuzz.reader.read_u32(gpos, frec) else { continue }
+        let .Some(frel) = bloodbuzz.reader.read_u16(gpos, frec + 4) else { continue }
+        let default_foff = feature_list_off + frel.to_u64()
+
+        let is_req = (fi == req_feat_idx)
+        let default_on = is_req || is_default_gpos_feature(ftag, is_vertical)
+
+        let has_range_override = false
+        let global_val: u32 = if default_on { 1 } else { 0 }
+
+        for u in 0..cfg.features.len() {
+            let uf = cfg.features[u]
+            if uf.tag == ftag {
+                let ov = if uf.value <= 255 { uf.value } else { 0 }
+                if uf.start != 0 || uf.end != std.u32.MAX {
+                    has_range_override = true
+                } else {
+                    global_val = ov
+                }
+            }
+        }
+
+        if !has_range_override && global_val == 0 { continue }
+
+        let per_glyph: Vec<u32> = []
+        let any_active = false
+        if has_range_override {
+            let base_val: u32 = if default_on { 1 } else { 0 }
+            for g in 0..n_glyphs { per_glyph.push(base_val) }
+            for u in 0..cfg.features.len() {
+                let uf = cfg.features[u]
+                if uf.tag == ftag {
+                    let ov = if uf.value <= 255 { uf.value } else { 0 }
+                    for g in 0..n_glyphs {
+                        let cl = infos[g].cluster
+                        if cl >= uf.start && cl < uf.end {
+                            per_glyph[g] = ov
+                        }
+                    }
+                }
+            }
+            for g in 0..n_glyphs {
+                if per_glyph[g] != 0 { any_active = true; break }
+            }
+            if !any_active { continue }
+        } else {
+            any_active = global_val != 0
+        }
+        if !any_active { continue }
+
+        let feat_lookups = bloodbuzz.var.resolve_feature_lookups(gpos, feature_list_off, fi, default_foff, gdef, vc)
+        for li in 0..feat_lookups.len() {
+            let lookup_idx = feat_lookups[li]
+            if lookup_map.contains(lookup_idx) {
+                if lookup_map.remove(lookup_idx) is .Some(prev) {
+                    let merged_pg: Vec<u32> = []
+                    if !prev.per_glyph.is_empty() || !per_glyph.is_empty() {
+                        for g in 0..n_glyphs {
+                            let pv = if !prev.per_glyph.is_empty() { prev.per_glyph[g] } else { prev.global_value }
+                            let nv = if !per_glyph.is_empty() { per_glyph[g] } else { global_val }
+                            merged_pg.push(if nv != 0 { nv } else { pv })
+                        }
+                        lookup_map.insert(lookup_idx, bloodbuzz.ot.PlannedLookup {
+                            lookup_index: lookup_idx,
+                            global_value: 0,
+                            per_glyph: move merged_pg,
+                        })
+                    } else {
+                        let gv = if global_val != 0 { global_val } else { prev.global_value }
+                        lookup_map.insert(lookup_idx, bloodbuzz.ot.PlannedLookup {
+                            lookup_index: lookup_idx,
+                            global_value: gv,
+                            per_glyph: [],
+                        })
+                    }
+                }
+            } else {
+                let pg_copy: Vec<u32> = []
+                for g in 0..per_glyph.len() { pg_copy.push(per_glyph[g]) }
+                lookup_map.insert(lookup_idx, bloodbuzz.ot.PlannedLookup {
+                    lookup_index: lookup_idx,
+                    global_value: if has_range_override { 0 } else { global_val },
+                    per_glyph: move pg_copy,
+                })
+            }
+        }
+    }
+
+    let keys_view = lookup_map.keys_view()
+    let sorted_keys: Vec<u16> = []
+    for i in 0..keys_view.len() { sorted_keys.push(keys_view[i]) }
+    sorted_keys.sort()
+
+    let planned: Vec<bloodbuzz.ot.PlannedLookup> = []
+    for i in 0..sorted_keys.len() {
+        let k = sorted_keys[i]
+        if lookup_map.remove(k) is .Some(pl) { planned.push(move pl) }
+    }
+    planned
+}
+
+priv fn feature_active_at(pl: bloodbuzz.ot.PlannedLookup, pos: u64) -> bool {
+    if pl.per_glyph.is_empty() { return pl.global_value != 0 }
+    if pos < pl.per_glyph.len() { return pl.per_glyph[pos] != 0 }
+    false
+}
+
+/// Apply all planned GPOS lookups to `buf` and resolve mark/cursive attachment chains.
+/// Returns `true` if a GPOS table existed and was processed.
+pub fn apply_gpos(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+    iso_script: u32,
+    zwm_mode: u8,
+    vc: bloodbuzz.var.VarCoords,
+) -> bool {
+    let .Some(gpos) = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'P', 'O', 'S')) else {
+        return false
+    }
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let empty_bytes: Vec<u8> = []
+    let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_bytes.view_of() }
+    let gdef_info = if gdef_opt.is_some() { bloodbuzz.ot.parse_gdef(gdef) } else { bloodbuzz.ot.GdefInfo {} }
+
+    let planned = plan_gpos_lookups(gpos, gdef, cfg, buf.infos.view_of(), iso_script, vc)
+    let .Some(lookup_list_rel) = bloodbuzz.reader.read_u16(gpos, 8) else { return false }
+    let lookup_list_off = lookup_list_rel.to_u64()
+    if !buf.infos.is_empty() && buf.infos[0].gdef_class == 0xFF {
+        bloodbuzz.ot.populate_gdef_classes(gdef, gdef_info, mut buf)
+    }
+    let digest = bloodbuzz.ot.build_buf_digest(buf.infos.view_of())
+
+    for p in 0..planned.len() {
+        apply_gpos_lookup_full(gpos, lookup_list_off, gdef, gdef_info, vc, m, cfg.direction, planned[p], digest, mut buf)
+    }
+
+    if zwm_mode == ZWM_BY_GDEF_LATE {
+        let has_gdef_classes = gdef_info.has_gdef && gdef_info.glyph_class_off != 0
+        for i in 0..buf.infos.len() {
+            let is_mk = if has_gdef_classes {
+                bloodbuzz.ot.gdef_glyph_class(gdef, gdef_info, buf.infos[i].glyph_id) == bloodbuzz.ot.GDEF_CLASS_MARK
+            } else {
+                bloodbuzz.unicode.general_category(buf.infos[i].codepoint) == bloodbuzz.unicode.GC_NON_SPACING_MARK &&
+                !buf.infos[i].is_default_ignorable
+            }
+            if is_mk {
+                buf.pos[i].x_advance = 0
+                buf.pos[i].y_advance = 0
+            }
+        }
+    }
+
+    !planned.is_empty()
+}
+
+/// Precomputed O(1) flat table for GPOS PairPos Format 1 (`vfmt1 == 4 || 0x44`, `vfmt2 == 0`).
+pub struct PairFmt1Cache {
+    pub min_gid: u32 = 0
+    pub has_var_dev: bool = false
+    /// `0` = not covered; otherwise byte offset of `PairSet` in `gpos`.
+    pub set_offs: Vec<u32> = []
+}
+
+/// Precomputed O(1) flat tables for GPOS PairPos Format 2 (`vfmt1 == 4 || 0x44`, `vfmt2 == 0`).
+pub struct PairFmt2Cache {
+    pub c1_map: Vec<u16> = []
+    pub c2_map: Vec<u16> = []
+    pub c2_count: u64 = 0
+    pub matrix_off: u64 = 0
+    pub has_var_dev: bool = false
+    pub soff: u64 = 0
+}
+
+pub struct GposPlanCache {
+    pub valid: bool = false
+    pub lookup_list_off: u64 = 0
+    pub has_any: bool = false
+    pub lookups: Vec<bloodbuzz.ot.CachedLookup> = []
+    pub subs: Vec<bloodbuzz.ot.CachedSubtable> = []
+    pub pair1_caches: Vec<PairFmt1Cache> = []
+    pub pair2_caches: Vec<PairFmt2Cache> = []
+    pub multi_masks: Vec<bloodbuzz.ot.MultiSubMask> = []
+}
+
+/// Build a reusable GPOS ShapePlan with precomputed 3x64-bit `BufDigest`s and O(1) PairPos2 tables.
+pub fn build_gpos_plan(
+    font_data: [u8],
+    face_index: u32,
+    cfg: bloodbuzz.options.ShapeConfig,
+    iso_script: u32,
+    vc: bloodbuzz.var.VarCoords,
+    num_glyphs: u16,
+) -> GposPlanCache {
+    for u in 0..cfg.features.len() {
+        let uf = cfg.features[u]
+        if uf.start != 0 || uf.end != std.u32.MAX {
+            return GposPlanCache {}
+        }
+    }
+    let .Some(gpos) = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'P', 'O', 'S')) else {
+        return GposPlanCache { valid: true }
+    }
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let empty_bytes: Vec<u8> = []
+    let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_bytes.view_of() }
+    let empty_infos: Vec<bloodbuzz.buffer.GlyphInfo> = []
+    let planned = plan_gpos_lookups(gpos, gdef, cfg, empty_infos.view_of(), iso_script, vc)
+    let .Some(ll_rel) = bloodbuzz.reader.read_u16(gpos, 8) else { return GposPlanCache { valid: true } }
+    let ll_off = ll_rel.to_u64()
+    let .Some(lcount) = bloodbuzz.reader.read_u16(gpos, ll_off) else { return GposPlanCache { valid: true } }
+
+    let plan = GposPlanCache { valid: true, lookup_list_off: ll_off, has_any: !planned.is_empty() }
+    for p in 0..planned.len() {
+        let lidx = planned[p].lookup_index
+        if lidx >= lcount { continue }
+        let .Some(lrel) = bloodbuzz.reader.read_u16(gpos, ll_off + 2 + lidx.to_u64() * 2) else { continue }
+        let loff = ll_off + lrel.to_u64()
+        let .Some(ltype) = bloodbuzz.reader.read_u16(gpos, loff) else { continue }
+        let .Some(lflag) = bloodbuzz.reader.read_u16(gpos, loff + 2) else { continue }
+        let .Some(sub_count) = bloodbuzz.reader.read_u16(gpos, loff + 4) else { continue }
+        if sub_count == 0 { continue }
+        let mfs: u16 = if (lflag & bloodbuzz.ot.LOOKUP_FLAG_USE_MARK_FILTERING_SET) != 0 {
+            bloodbuzz.reader.read_u16(gpos, loff + 6 + sub_count.to_u64() * 2) ?? 0
+        } else {
+            0
+        }
+        let sub_start = plan.subs.len()
+        let lk_digest = bloodbuzz.ot.BufDigest {}
+        for sbi in 0..sub_count.to_u64() {
+            let .Some(srel) = bloodbuzz.reader.read_u16(gpos, loff + 6 + sbi * 2) else { continue }
+            let soff = loff + srel.to_u64()
+            let at = ltype
+            let ao = soff
+            if at == 9 {
+                let .Some(ef) = bloodbuzz.reader.read_u16(gpos, soff) else { continue }
+                if ef != 1 { continue }
+                let .Some(et) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { continue }
+                let .Some(er) = bloodbuzz.reader.read_u32(gpos, soff + 4) else { continue }
+                at = et
+                ao = soff + er.to_u64()
+            }
+            let cs = bloodbuzz.ot.build_cached_subtable(gpos, at, ao, true)
+            if cs.primary.min_gid <= cs.primary.max_gid {
+                // Build O(1) flat ClassDef cache for PairPos Format 2 (vfmt1 == 4, vfmt2 == 0)
+                if at == 2 && num_glyphs > 0 && num_glyphs <= 8192 {
+                    let pfmt = bloodbuzz.reader.read_u16(gpos, ao) ?? 0
+                    let vf1 = bloodbuzz.reader.read_u16(gpos, ao + 4) ?? 0
+                    let vf2 = bloodbuzz.reader.read_u16(gpos, ao + 6) ?? 0
+                    if pfmt == 1 && (vf1 == 4 || vf1 == 0x44) && vf2 == 0 && (cs.primary.max_gid - cs.primary.min_gid) <= 8192 {
+                        let cov_r = bloodbuzz.reader.read_u16(gpos, ao + 2) ?? 0
+                        let set_cnt = bloodbuzz.reader.read_u16(gpos, ao + 8) ?? 0
+                        if set_cnt > 0 {
+                            let span = (cs.primary.max_gid - cs.primary.min_gid + 1).to_u64()
+                            let soffs: Vec<u32> = Vec.with_capacity(span)
+                            let cov_off = ao + cov_r.to_u64()
+                            for off_g in 0..span {
+                                let g32 = cs.primary.min_gid + off_g.to_u32()
+                                if bloodbuzz.ot.coverage_index(gpos, cov_off, g32) is .Some(ci) {
+                                    if ci < set_cnt {
+                                        let sr = bloodbuzz.reader.read_u16(gpos, ao + 10 + ci.to_u64() * 2) ?? 0
+                                        soffs.push((ao + sr.to_u64()).to_u32())
+                                    } else {
+                                        soffs.push(0u32)
+                                    }
+                                } else {
+                                    soffs.push(0u32)
+                                }
+                            }
+                            cs.fast_idx = -(plan.pair1_caches.len().to_i32() + 2)
+                            plan.pair1_caches.push(PairFmt1Cache {
+                                min_gid: cs.primary.min_gid,
+                                has_var_dev: vf1 == 0x44,
+                                set_offs: move soffs,
+                            })
+                        }
+                    } else if pfmt == 2 && (vf1 == 4 || vf1 == 0x44) && vf2 == 0 {
+                        let cov_r = bloodbuzz.reader.read_u16(gpos, ao + 2) ?? 0
+                        let cd1_r = bloodbuzz.reader.read_u16(gpos, ao + 8) ?? 0
+                        let cd2_r = bloodbuzz.reader.read_u16(gpos, ao + 10) ?? 0
+                        let c1_cnt = bloodbuzz.reader.read_u16(gpos, ao + 12) ?? 0
+                        let c2_cnt = bloodbuzz.reader.read_u16(gpos, ao + 14) ?? 0
+                        if c1_cnt > 0 && c2_cnt > 0 {
+                            let ng = num_glyphs.to_u64()
+                            let c1m: Vec<u16> = Vec.with_capacity(ng)
+                            let c2m: Vec<u16> = Vec.with_capacity(ng)
+                            let cov_off = ao + cov_r.to_u64()
+                            let cd1_off = ao + cd1_r.to_u64()
+                            let cd2_off = ao + cd2_r.to_u64()
+                            for g in 0..ng {
+                                let g32 = g.to_u32()
+                                if bloodbuzz.ot.coverage_index(gpos, cov_off, g32).is_some() {
+                                    let cl1 = bloodbuzz.ot.class_def(gpos, cd1_off, g32)
+                                    c1m.push(if cl1 < c1_cnt { cl1 } else { 0xFFFFu16 })
+                                } else {
+                                    c1m.push(0xFFFFu16)
+                                }
+                                let cl2 = bloodbuzz.ot.class_def(gpos, cd2_off, g32)
+                                c2m.push(if cl2 < c2_cnt { cl2 } else { 0xFFFFu16 })
+                            }
+                            cs.fast_idx = plan.pair2_caches.len().to_i32()
+                            plan.pair2_caches.push(PairFmt2Cache {
+                                c1_map: move c1m,
+                                c2_map: move c2m,
+                                c2_count: c2_cnt.to_u64(),
+                                matrix_off: ao + 16,
+                                has_var_dev: vf1 == 0x44,
+                                soff: ao,
+                            })
+                        }
+                    }
+                }
+                lk_digest = bloodbuzz.ot.digest_union(lk_digest, cs.primary)
+                plan.subs.push(cs)
+            }
+        }
+        let sub_end = plan.subs.len()
+        if sub_end > sub_start {
+            let midx: i32 = -1
+            if bloodbuzz.ot.build_multi_sub_mask(gpos, plan.subs.view_of(), sub_start, sub_end, true) is .Some(mm) {
+                midx = plan.multi_masks.len().to_i32()
+                plan.multi_masks.push(move mm)
+            }
+            plan.lookups.push(bloodbuzz.ot.CachedLookup {
+                lookup_index: lidx,
+                lflag: lflag,
+                mfs: mfs,
+                is_reverse: false,
+                global_value: planned[p].global_value,
+                auto_mask: 0,
+                primary: lk_digest,
+                sub_start: sub_start,
+                sub_end: sub_end,
+                mask_idx: midx,
+            })
+        }
+    }
+    plan
+}
+
+@overflow(wrap)
+priv fn apply_pair1_cached(
+    gpos: [u8],
+    p1: PairFmt1Cache,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    lflag: u16,
+    mfs: u16,
+    m: bloodbuzz.metrics.FontMetrics,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let g1 = buf.infos[pos].glyph_id
+    if g1 < p1.min_gid { return 0 }
+    let rel = (g1 - p1.min_gid).to_u64()
+    if rel >= p1.set_offs.len() { return 0 }
+    let set_off = p1.set_offs[rel].to_u64()
+    if set_off == 0 { return 0 }
+
+    let next_pos: u64 = if (lflag & 0xFF1Eu16) == 0 && pos + 1 < buf.infos.len() && !buf.infos[pos + 1].is_default_ignorable {
+        pos + 1
+    } else {
+        let .Some(np) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), pos, gdef, gdef_info, lflag, mfs) else { return 0 }
+        np
+    }
+    let glen = gpos.len()
+    if set_off + 2 > glen { return 0 }
+    let pair_count = ((gpos[set_off].to_u64() << 8) | gpos[set_off + 1].to_u64())
+    let arr_base = set_off + 2
+    let stride: u64 = if p1.has_var_dev { 6 } else { 4 }
+    if arr_base + pair_count * stride > glen { return 0 }
+    let second_gid = buf.infos[next_pos].glyph_id
+    let lo: u64 = 0
+    let hi: u64 = pair_count
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let rec = arr_base + mid * stride
+        let g2 = ((gpos[rec].to_u32() << 8) | gpos[rec + 1].to_u32())
+        if g2 < second_gid {
+            lo = mid + 1
+        } else if g2 > second_gid {
+            hi = mid
+        } else {
+            let raw_u = ((gpos[rec + 2].to_u16() << 8) | gpos[rec + 3].to_u16())
+            let changed = false
+            if raw_u != 0 {
+                let v_i32 = if raw_u >= 32768 { raw_u.to_i32() - 65536 } else { raw_u.to_i32() }
+                buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x(m, v_i32)
+                changed = true
+            }
+            if p1.has_var_dev && vc.active {
+                let dev_rel = ((gpos[rec + 4].to_u64() << 8) | gpos[rec + 5].to_u64())
+                if dev_rel != 0 {
+                    let d = bloodbuzz.var.gdef_variation_delta_f(gpos, set_off + dev_rel, gdef, vc)
+                    if d != 0.0 {
+                        buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x_f(m, d)
+                        changed = true
+                    }
+                }
+            }
+            if changed {
+                if buf.produce_flags { bloodbuzz.buffer.unsafe_to_break(mut buf, pos, next_pos + 1) }
+            } else if buf.produce_unsafe_to_concat {
+                bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+            }
+            return next_pos - pos
+        }
+    }
+    if buf.produce_unsafe_to_concat {
+        bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn apply_pair2_cached(
+    gpos: [u8],
+    p2: PairFmt2Cache,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    lflag: u16,
+    mfs: u16,
+    m: bloodbuzz.metrics.FontMetrics,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let g1 = buf.infos[pos].glyph_id.to_u64()
+    if g1 >= p2.c1_map.len() { return 0 }
+    let c1 = p2.c1_map[g1]
+    if c1 == 0xFFFFu16 { return 0 }
+
+    let next_pos: u64 = if (lflag & 0xFF1Eu16) == 0 && pos + 1 < buf.infos.len() && !buf.infos[pos + 1].is_default_ignorable {
+        pos + 1
+    } else {
+        let .Some(np) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), pos, gdef, gdef_info, lflag, mfs) else { return 0 }
+        np
+    }
+    let g2 = buf.infos[next_pos].glyph_id.to_u64()
+    if g2 >= p2.c2_map.len() {
+        bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+        return 0
+    }
+    let c2 = p2.c2_map[g2]
+    if c2 == 0xFFFFu16 {
+        bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+        return 0
+    }
+    if !p2.has_var_dev {
+        let rec_off = p2.matrix_off + (c1.to_u64() * p2.c2_count + c2.to_u64()) * 2
+        if rec_off + 2 <= gpos.len() {
+            let raw_u = (gpos[rec_off].to_u16() << 8) | gpos[rec_off + 1].to_u16()
+            if raw_u != 0 {
+                let v_i32 = if raw_u >= 32768 { raw_u.to_i32() - 65536 } else { raw_u.to_i32() }
+                buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x(m, v_i32)
+                if buf.produce_flags { bloodbuzz.buffer.unsafe_to_break(mut buf, pos, next_pos + 1) }
+            } else if buf.produce_unsafe_to_concat {
+                bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+            }
+            return next_pos - pos
+        }
+        return 0
+    }
+    let rec_off = p2.matrix_off + (c1.to_u64() * p2.c2_count + c2.to_u64()) * 4
+    if rec_off + 4 <= gpos.len() {
+        let raw_u = (gpos[rec_off].to_u16() << 8) | gpos[rec_off + 1].to_u16()
+        let changed = false
+        if raw_u != 0 {
+            let v_i32 = if raw_u >= 32768 { raw_u.to_i32() - 65536 } else { raw_u.to_i32() }
+            buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x(m, v_i32)
+            changed = true
+        }
+        if vc.active {
+            let dev_rel = (gpos[rec_off + 2].to_u64() << 8) | gpos[rec_off + 3].to_u64()
+            if dev_rel != 0 {
+                let d = bloodbuzz.var.gdef_variation_delta_f(gpos, p2.soff + dev_rel, gdef, vc)
+                if d != 0.0 {
+                    buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x_f(m, d)
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            if buf.produce_flags { bloodbuzz.buffer.unsafe_to_break(mut buf, pos, next_pos + 1) }
+        } else if buf.produce_unsafe_to_concat {
+            bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+        }
+        return next_pos - pos
+    }
+    0
+}
+
+/// Execute a precomputed `GposPlanCache` with ZERO heap allocations and O(1) 3x64-bit `SetDigest` skipping!
+@overflow(wrap)
+pub fn apply_gpos_with_plan(
+    gpos: [u8],
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    gdef_map: [u8],
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    plan: GposPlanCache,
+    zwm_mode: u8,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> bool {
+    if !buf.infos.is_empty() && buf.infos[0].gdef_class == 0xFF {
+        bloodbuzz.ot.populate_gdef_classes_fast(gdef, gdef_info, gdef_map, mut buf)
+    }
+    let digest = bloodbuzz.ot.build_buf_digest(buf.infos.view_of())
+    let check_full = !buf.produce_unsafe_to_concat
+    let ll_off = plan.lookup_list_off
+    let lookups = plan.lookups.view_of()
+    let subs = plan.subs.view_of()
+    let dummy_pl = bloodbuzz.ot.PlannedLookup { lookup_index: 0, global_value: 1, per_glyph: [], jamo_mask: 0 }
+
+    let n_infos = buf.infos.len()
+    let active_idx: [u16; 64] = [0u16; 64]
+
+    for li in 0..lookups.len() {
+        // Zero-copy digest pre-check before copying CachedLookup
+        if lookups[li].primary.max_gid < digest.min_gid || digest.max_gid < lookups[li].primary.min_gid { continue }
+        if (lookups[li].primary.m1 & digest.m1) == 0 || (lookups[li].primary.m0 & digest.m0) == 0 || (lookups[li].primary.m2 & digest.m2) == 0 { continue }
+        let lk = lookups[li]
+
+        let n_sub = lk.sub_end - lk.sub_start
+        let active_bits: u64 = 0
+        let active_cnt: u64 = 0
+        let active_digest = bloodbuzz.ot.BufDigest {}
+        let use_compact = (n_sub <= 64)
+        if n_sub == 1 {
+            if !bloodbuzz.ot.sub_matches_digest(subs, lk.sub_start, digest, check_full) { continue }
+            active_bits = 1u64
+            active_idx[0] = 0u16
+            active_cnt = 1
+            active_digest = lk.primary
+        } else {
+            let any_active = false
+            for s in 0..n_sub {
+                let si = lk.sub_start + s
+                if bloodbuzz.ot.sub_matches_digest(subs, si, digest, check_full) {
+                    any_active = true
+                    active_digest = bloodbuzz.ot.digest_union(active_digest, subs[si].primary)
+                    if s < 64 {
+                        active_bits = active_bits | (1u64 << s)
+                        active_idx[active_cnt] = s.to_u16()
+                        active_cnt += 1
+                    }
+                }
+            }
+            if !any_active { continue }
+        }
+        let lk_filter = if use_compact { active_digest } else { lk.primary }
+        let f_min = lk_filter.min_gid
+        let f_max = lk_filter.max_gid
+        let f_m0 = lk_filter.m0
+        let f_m1 = lk_filter.m1
+        let f_m2 = lk_filter.m2
+        let lflag_mask = lk.lflag & 0xFF1Eu16
+
+        let pos: u64 = 0
+        while pos < n_infos {
+            pos = bloodbuzz.ot.scan_candidate_plain(buf.infos.view_of(), pos, f_m1, f_m0, f_m2)
+            if pos >= n_infos { break }
+            let gid = buf.infos[pos].glyph_id
+            if buf.infos[pos].is_default_ignorable && !buf.infos[pos].is_substituted {
+                pos += 1
+                continue
+            }
+            if lflag_mask != 0 {
+                let gc = buf.infos[pos].gdef_class
+                if (lflag_mask & 0x0006u16) == 0 && gc != 3u8 && gc != 0xFFu8 {
+                    // non-mark glyph cannot be skipped by mark-only flags
+                } else if lflag_mask == 0x0008u16 && gc == 3u8 {
+                    pos += 1
+                    continue
+                } else if bloodbuzz.ot.should_skip_gid_gdef(gdef, gdef_info, lk.lflag, lk.mfs, gid, gc) {
+                    pos += 1
+                    continue
+                }
+            }
+            let step: u64 = 0
+            if lk.mask_idx >= 0 {
+                let mi = lk.mask_idx.to_u64()
+                let m_min = plan.multi_masks[mi].min_gid
+                if gid >= m_min {
+                    let rel = (gid - m_min).to_u64()
+                    if rel < plan.multi_masks[mi].masks.len() {
+                        let smask = plan.multi_masks[mi].masks[rel] & active_bits
+                        while smask != 0 {
+                            let s = std.u64.trailing_zeros(smask)
+                            smask = smask & (smask - 1)
+                            let si = lk.sub_start + s
+                            let fidx = subs[si].fast_idx
+                            let st = if fidx >= 0 {
+                                apply_pair2_cached(gpos, plan.pair2_caches[fidx.to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                            } else if fidx <= -2 {
+                                apply_pair1_cached(gpos, plan.pair1_caches[(-fidx - 2).to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                            } else if bloodbuzz.ot.fast_adj_reject_at(buf.infos.view_of(), pos, lk.lflag, subs, si, check_full) {
+                                0
+                            } else {
+                                apply_gpos_single_subtable(gpos, ll_off, gdef, gdef_info, vc, m, dir, dummy_pl, lk.lflag, lk.mfs, subs[si].actual_type, subs[si].actual_off, pos, 0, mut buf)
+                            }
+                            if st > 0 { step = st; break }
+                        }
+                    }
+                }
+            } else if use_compact && active_cnt == 1 {
+                let si = lk.sub_start + active_idx[0].to_u64()
+                let fidx = subs[si].fast_idx
+                if fidx >= 0 {
+                    step = apply_pair2_cached(gpos, plan.pair2_caches[fidx.to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                } else if fidx <= -2 {
+                    step = apply_pair1_cached(gpos, plan.pair1_caches[(-fidx - 2).to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                } else if !bloodbuzz.ot.fast_adj_reject_at(buf.infos.view_of(), pos, lk.lflag, subs, si, check_full) {
+                    step = apply_gpos_single_subtable(gpos, ll_off, gdef, gdef_info, vc, m, dir, dummy_pl, lk.lflag, lk.mfs, subs[si].actual_type, subs[si].actual_off, pos, 0, mut buf)
+                }
+            } else if use_compact {
+                let b1 = 1u64 << (((gid >> 4u32) & 63u32).to_u64())
+                let b0 = 1u64 << ((gid & 63u32).to_u64())
+                let b2 = 1u64 << (((gid >> 6u32) & 63u32).to_u64())
+                for ai in 0..active_cnt {
+                    let si = lk.sub_start + active_idx[ai].to_u64()
+                    if !bloodbuzz.ot.sub_primary_may_have_bits(subs, si, gid, b0, b1, b2) { continue }
+                    let fidx = subs[si].fast_idx
+                    let st = if fidx >= 0 {
+                        apply_pair2_cached(gpos, plan.pair2_caches[fidx.to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                    } else if fidx <= -2 {
+                        apply_pair1_cached(gpos, plan.pair1_caches[(-fidx - 2).to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                    } else if bloodbuzz.ot.fast_adj_reject_at(buf.infos.view_of(), pos, lk.lflag, subs, si, check_full) {
+                        0
+                    } else {
+                        apply_gpos_single_subtable(gpos, ll_off, gdef, gdef_info, vc, m, dir, dummy_pl, lk.lflag, lk.mfs, subs[si].actual_type, subs[si].actual_off, pos, 0, mut buf)
+                    }
+                    if st > 0 { step = st; break }
+                }
+            } else {
+                for s in 0..n_sub {
+                    if s < 64 && (active_bits & (1u64 << s)) == 0 { continue }
+                    let si = lk.sub_start + s
+                    if !bloodbuzz.ot.sub_primary_may_have(subs, si, gid) { continue }
+                    if bloodbuzz.ot.fast_adj_reject_at(buf.infos.view_of(), pos, lk.lflag, subs, si, check_full) { continue }
+                    let fidx = subs[si].fast_idx
+                    let st = if fidx >= 0 {
+                        apply_pair2_cached(gpos, plan.pair2_caches[fidx.to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                    } else if fidx <= -2 {
+                        apply_pair1_cached(gpos, plan.pair1_caches[(-fidx - 2).to_u64()], gdef, gdef_info, vc, lk.lflag, lk.mfs, m, pos, mut buf)
+                    } else {
+                        apply_gpos_single_subtable(gpos, ll_off, gdef, gdef_info, vc, m, dir, dummy_pl, lk.lflag, lk.mfs, subs[si].actual_type, subs[si].actual_off, pos, 0, mut buf)
+                    }
+                    if st > 0 { step = st; break }
+                }
+            }
+            pos += if step > 0 { step } else { 1 }
+        }
+    }
+
+    if zwm_mode == ZWM_BY_GDEF_LATE {
+        let has_gdef_classes = gdef_info.has_gdef && gdef_info.glyph_class_off != 0
+        for i in 0..buf.infos.len() {
+            let is_mk = if has_gdef_classes {
+                buf.infos[i].gdef_class == bloodbuzz.ot.GDEF_CLASS_MARK.to_u8()
+            } else {
+                bloodbuzz.unicode.general_category(buf.infos[i].codepoint) == bloodbuzz.unicode.GC_NON_SPACING_MARK &&
+                !buf.infos[i].is_default_ignorable
+            }
+            if is_mk {
+                buf.pos[i].x_advance = 0
+                buf.pos[i].y_advance = 0
+            }
+        }
+    }
+
+    plan.has_any
+}
+
+priv fn apply_gpos_single_subtable(
+    gpos: [u8],
+    lookup_list_off: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    lflag: u16,
+    mfs: u16,
+    actual_type: u16,
+    actual_off: u64,
+    pos: u64,
+    depth: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    match actual_type {
+        1 => apply_single_pos(gpos, actual_off, gdef, vc, m, pos, mut buf),
+        2 => apply_pair_pos(gpos, actual_off, gdef, gdef_info, vc, lflag, mfs, m, pos, mut buf),
+        3 => apply_cursive_pos(gpos, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pos, mut buf),
+        4 => apply_mark_base_pos(gpos, actual_off, gdef, gdef_info, vc, m, dir, pl, depth, pos, mut buf),
+        5 => apply_mark_lig_pos(gpos, actual_off, gdef, gdef_info, vc, m, dir, pl, depth, pos, mut buf),
+        6 => apply_mark_mark_pos(gpos, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pl, depth, pos, mut buf),
+        7 => apply_context_pos(gpos, lookup_list_off, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pl, pos, depth, mut buf),
+        8 => apply_chain_context_pos(gpos, lookup_list_off, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pl, pos, depth, mut buf),
+        _ => 0,
+    }
+}
+
+priv fn apply_gpos_lookup_full(
+    gpos: [u8],
+    lookup_list_off: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    digest: bloodbuzz.ot.BufDigest,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let .Some(lcount) = bloodbuzz.reader.read_u16(gpos, lookup_list_off) else { return }
+    if pl.lookup_index >= lcount { return }
+    let .Some(lrel) = bloodbuzz.reader.read_u16(gpos, lookup_list_off + 2 + pl.lookup_index.to_u64() * 2) else { return }
+    let loff = lookup_list_off + lrel.to_u64()
+    let .Some(ltype) = bloodbuzz.reader.read_u16(gpos, loff) else { return }
+    let .Some(lflag) = bloodbuzz.reader.read_u16(gpos, loff + 2) else { return }
+    let .Some(sub_count) = bloodbuzz.reader.read_u16(gpos, loff + 4) else { return }
+    if sub_count == 0 { return }
+
+    let active_list: Vec<bloodbuzz.ot.ActiveSub> = []
+    let lk_min: u32 = 0xFFFF_FFFF
+    let lk_max: u32 = 0
+    let lk_mask: u64 = 0
+    let check_full = !buf.produce_unsafe_to_concat
+    for sbi in 0..sub_count.to_u64() {
+        let .Some(srel) = bloodbuzz.reader.read_u16(gpos, loff + 6 + sbi * 2) else { continue }
+        let soff = loff + srel.to_u64()
+        let actual_type = ltype
+        let actual_off = soff
+        if actual_type == 9 {
+            let .Some(ext_fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { continue }
+            if ext_fmt != 1 { continue }
+            let .Some(ext_type) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { continue }
+            let .Some(ext_rel) = bloodbuzz.reader.read_u32(gpos, soff + 4) else { continue }
+            actual_type = ext_type
+            actual_off = soff + ext_rel.to_u64()
+        }
+        let q = bloodbuzz.ot.subtable_quick_check(gpos, actual_type, actual_off, true, check_full, digest)
+        if q.matched {
+            if q.min_gid < lk_min { lk_min = q.min_gid }
+            if q.max_gid > lk_max { lk_max = q.max_gid }
+            lk_mask = lk_mask | q.mask
+            active_list.push(bloodbuzz.ot.ActiveSub {
+                actual_type: actual_type,
+                actual_off: actual_off,
+                min_gid: q.min_gid,
+                max_gid: q.max_gid,
+                mask: q.mask,
+            })
+        }
+    }
+    if active_list.is_empty() { return }
+
+    let mfs: u16 = if (lflag & bloodbuzz.ot.LOOKUP_FLAG_USE_MARK_FILTERING_SET) != 0 {
+        bloodbuzz.reader.read_u16(gpos, loff + 6 + sub_count.to_u64() * 2) ?? 0
+    } else {
+        0
+    }
+
+    let pos: u64 = 0
+    while pos < buf.infos.len() {
+        let gid = buf.infos[pos].glyph_id
+        let gbit = 1u64 << ((gid & 63u32).to_u64())
+        if gid < lk_min || gid > lk_max || (lk_mask & gbit) == 0 {
+            pos += 1
+            continue
+        }
+        if !feature_active_at(pl, pos) {
+            pos += 1
+            continue
+        }
+        if bloodbuzz.ot.should_skip_info_gpos(gdef, gdef_info, lflag, mfs, buf.infos[pos]) {
+            pos += 1
+            continue
+        }
+        let step: u64 = 0
+        for i in 0..active_list.len() {
+            let sub = active_list[i]
+            if gid < sub.min_gid || gid > sub.max_gid || (sub.mask & gbit) == 0 { continue }
+            let st = apply_gpos_single_subtable(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, lflag, mfs, sub.actual_type, sub.actual_off, pos, 0, mut buf)
+            if st > 0 {
+                step = st
+                break
+            }
+        }
+        pos += if step > 0 { step } else { 1 }
+    }
+}
+
+@overflow(wrap)
+priv fn apply_gpos_lookup_at(
+    gpos: [u8],
+    lookup_list_off: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    lookup_idx: u16,
+    pos: u64,
+    depth: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    if depth > 64 || pos >= buf.infos.len() { return 0 }
+    let glen = gpos.len()
+    if lookup_list_off + 2 > glen { return 0 }
+    let lcount = ((gpos[lookup_list_off].to_u16() << 8) | gpos[lookup_list_off + 1].to_u16())
+    if lookup_idx >= lcount { return 0 }
+    let lr_off = lookup_list_off + 2 + lookup_idx.to_u64() * 2
+    if lr_off + 2 > glen { return 0 }
+    let loff = lookup_list_off + ((gpos[lr_off].to_u64() << 8) | gpos[lr_off + 1].to_u64())
+    if loff + 6 > glen { return 0 }
+    let ltype = ((gpos[loff].to_u16() << 8) | gpos[loff + 1].to_u16())
+    let lflag = ((gpos[loff + 2].to_u16() << 8) | gpos[loff + 3].to_u16())
+    let sub_count = ((gpos[loff + 4].to_u16() << 8) | gpos[loff + 5].to_u16())
+    let mfs: u16 = if (lflag & bloodbuzz.ot.LOOKUP_FLAG_USE_MARK_FILTERING_SET) != 0 {
+        let mo = loff + 6 + sub_count.to_u64() * 2
+        if mo + 2 <= glen { (gpos[mo].to_u16() << 8) | gpos[mo + 1].to_u16() } else { 0 }
+    } else {
+        0
+    }
+
+    if buf.infos[pos].is_default_ignorable && !buf.infos[pos].is_substituted { return 0 }
+    let lflag_mask = lflag & 0xFF1Eu16
+    if lflag_mask != 0 {
+        if lflag_mask == 0x0008u16 && buf.infos[pos].gdef_class != 0xFF {
+            if buf.infos[pos].gdef_class == 3u8 { return 0 }
+        } else if bloodbuzz.ot.should_skip_info_gdef(gdef, gdef_info, lflag, mfs, buf.infos[pos]) {
+            return 0
+        }
+    }
+
+    let sc = sub_count.to_u64()
+    if loff + 6 + sc * 2 > glen { return 0 }
+    for si in 0..sc {
+        let sp = loff + 6 + si * 2
+        let soff = loff + ((gpos[sp].to_u64() << 8) | gpos[sp + 1].to_u64())
+        let actual_type = ltype
+        let actual_off = soff
+
+        if actual_type == 9 {
+            if soff + 8 > glen { continue }
+            let ext_fmt = ((gpos[soff].to_u16() << 8) | gpos[soff + 1].to_u16())
+            if ext_fmt != 1 { continue }
+            actual_type = ((gpos[soff + 2].to_u16() << 8) | gpos[soff + 3].to_u16())
+            let ext_rel = (gpos[soff + 4].to_u64() << 24) | (gpos[soff + 5].to_u64() << 16) | (gpos[soff + 6].to_u64() << 8) | gpos[soff + 7].to_u64()
+            actual_off = soff + ext_rel
+        }
+
+        let step = match actual_type {
+            1 => apply_single_pos(gpos, actual_off, gdef, vc, m, pos, mut buf),
+            2 => apply_pair_pos(gpos, actual_off, gdef, gdef_info, vc, lflag, mfs, m, pos, mut buf),
+            3 => apply_cursive_pos(gpos, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pos, mut buf),
+            4 => apply_mark_base_pos(gpos, actual_off, gdef, gdef_info, vc, m, dir, pl, depth, pos, mut buf),
+            5 => apply_mark_lig_pos(gpos, actual_off, gdef, gdef_info, vc, m, dir, pl, depth, pos, mut buf),
+            6 => apply_mark_mark_pos(gpos, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pl, depth, pos, mut buf),
+            7 => apply_context_pos(gpos, lookup_list_off, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pl, pos, depth, mut buf),
+            8 => apply_chain_context_pos(gpos, lookup_list_off, actual_off, gdef, gdef_info, vc, lflag, mfs, m, dir, pl, pos, depth, mut buf),
+            _ => 0,
+        }
+        if step > 0 { return step }
+    }
+    0
+}
+
+/// GPOS Lookup 1: Single Adjustment Positioning (Format 1 & Format 2).
+@overflow(wrap)
+priv fn apply_single_pos(
+    gpos: [u8],
+    soff: u64,
+    gdef: [u8],
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let glen = gpos.len()
+    if soff + 6 > glen { return 0 }
+    let fmt = ((gpos[soff].to_u16() << 8) | gpos[soff + 1].to_u16())
+    let cov_rel = ((gpos[soff + 2].to_u64() << 8) | gpos[soff + 3].to_u64())
+    let vfmt = ((gpos[soff + 4].to_u16() << 8) | gpos[soff + 5].to_u16())
+    let .Some(cov_idx) = bloodbuzz.ot.coverage_index(gpos, soff + cov_rel, buf.infos[pos].glyph_id) else { return 0 }
+
+    if fmt == 1 {
+        if vfmt == 4 && soff + 8 <= glen {
+            let ru = ((gpos[soff + 6].to_u16() << 8) | gpos[soff + 7].to_u16())
+            if ru != 0 {
+                let vi = if ru >= 32768 { ru.to_i32() - 65536 } else { ru.to_i32() }
+                buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x(m, vi)
+            }
+            return 1
+        }
+        if vfmt == 5 && soff + 10 <= glen {
+            let ru1 = ((gpos[soff + 6].to_u16() << 8) | gpos[soff + 7].to_u16())
+            let ru2 = ((gpos[soff + 8].to_u16() << 8) | gpos[soff + 9].to_u16())
+            if ru1 != 0 {
+                let vi1 = if ru1 >= 32768 { ru1.to_i32() - 65536 } else { ru1.to_i32() }
+                buf.pos[pos].x_offset += bloodbuzz.metrics.scale_x(m, vi1)
+            }
+            if ru2 != 0 {
+                let vi2 = if ru2 >= 32768 { ru2.to_i32() - 65536 } else { ru2.to_i32() }
+                buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x(m, vi2)
+            }
+            return 1
+        }
+        let p = buf.pos[pos]
+        let _ = apply_value_record(gpos, soff, soff + 6, vfmt, gdef, vc, m, mut p)
+        buf.pos[pos] = p
+        return 1
+    }
+    if fmt == 2 {
+        if soff + 8 > glen { return 0 }
+        let vcount = ((gpos[soff + 6].to_u16() << 8) | gpos[soff + 7].to_u16())
+        if cov_idx >= vcount { return 0 }
+        let rec_size = value_record_size(vfmt)
+        let p = buf.pos[pos]
+        let _ = apply_value_record(gpos, soff, soff + 8 + cov_idx.to_u64() * rec_size, vfmt, gdef, vc, m, mut p)
+        buf.pos[pos] = p
+        return 1
+    }
+    0
+}
+
+/// GPOS Lookup 2: Pair Adjustment Positioning (Format 1 & Format 2).
+@overflow(wrap)
+priv fn apply_pair_pos(
+    gpos: [u8],
+    soff: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    lflag: u16,
+    mfs: u16,
+    m: bloodbuzz.metrics.FontMetrics,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { return 0 }
+    let .Some(cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+    let .Some(vfmt1) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+    let .Some(vfmt2) = bloodbuzz.reader.read_u16(gpos, soff + 6) else { return 0 }
+    let .Some(cov_idx) = bloodbuzz.ot.coverage_index(gpos, soff + cov_rel.to_u64(), buf.infos[pos].glyph_id) else { return 0 }
+
+    let next_pos: u64 = if (lflag & 0xFF1Eu16) == 0 && pos + 1 < buf.infos.len() && !buf.infos[pos + 1].is_default_ignorable {
+        pos + 1
+    } else {
+        let .Some(np) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), pos, gdef, gdef_info, lflag, mfs) else { return 0 }
+        np
+    }
+    let second_gid = buf.infos[next_pos].glyph_id
+    let sz1 = value_record_size(vfmt1)
+    let sz2 = value_record_size(vfmt2)
+
+        if fmt == 1 {
+            let glen = gpos.len()
+            if soff + 10 > glen { return 0 }
+            let set_count = ((gpos[soff + 8].to_u16() << 8) | gpos[soff + 9].to_u16())
+            if cov_idx >= set_count { return 0 }
+            let sr_off = soff + 10 + cov_idx.to_u64() * 2
+            if sr_off + 2 > glen { return 0 }
+            let set_off = soff + ((gpos[sr_off].to_u64() << 8) | gpos[sr_off + 1].to_u64())
+            if set_off + 2 > glen { return 0 }
+            let pair_count = ((gpos[set_off].to_u64() << 8) | gpos[set_off + 1].to_u64())
+            let stride = 2 + sz1 + sz2
+            // Binary search PairValueRecords sorted by secondGlyph
+            let lo: u64 = 0
+            let hi: u64 = pair_count
+            let arr_base = set_off + 2
+            if arr_base + pair_count * stride > glen { return 0 }
+            while lo < hi {
+                let mid = lo + ((hi - lo) >> 1)
+                let rec = arr_base + mid * stride
+                let g2 = ((gpos[rec].to_u32() << 8) | gpos[rec + 1].to_u32())
+                if g2 < second_gid {
+                    lo = mid + 1
+                } else if g2 > second_gid {
+                    hi = mid
+                } else {
+                    if vfmt1 == 4 && vfmt2 == 0 {
+                        let raw_u = ((gpos[rec + 2].to_u16() << 8) | gpos[rec + 3].to_u16())
+                        if raw_u != 0 {
+                            let v_i32 = if raw_u >= 32768 { raw_u.to_i32() - 65536 } else { raw_u.to_i32() }
+                            buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x(m, v_i32)
+                            bloodbuzz.buffer.unsafe_to_break(mut buf, pos, next_pos + 1)
+                        } else if buf.produce_unsafe_to_concat {
+                            bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+                        }
+                        return next_pos - pos
+                    }
+                    let p1 = buf.pos[pos]
+                    let applied1 = apply_value_record(gpos, set_off, rec + 2, vfmt1, gdef, vc, m, mut p1)
+                    buf.pos[pos] = p1
+                    let applied2 = false
+                    if vfmt2 != 0 {
+                        let p2 = buf.pos[next_pos]
+                        applied2 = apply_value_record(gpos, set_off, rec + 2 + sz1, vfmt2, gdef, vc, m, mut p2)
+                        buf.pos[next_pos] = p2
+                    }
+                    if applied1 || applied2 {
+                        bloodbuzz.buffer.unsafe_to_break(mut buf, pos, next_pos + 1)
+                    } else {
+                        bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+                    }
+                    if applied2 { return next_pos - pos + 1 }
+                    return next_pos - pos
+                }
+            }
+            bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+            return 0
+        }
+
+        if fmt == 2 {
+            let .Some(cd1_rel) = bloodbuzz.reader.read_u16(gpos, soff + 8) else { return 0 }
+            let .Some(cd2_rel) = bloodbuzz.reader.read_u16(gpos, soff + 10) else { return 0 }
+            let .Some(c1_count) = bloodbuzz.reader.read_u16(gpos, soff + 12) else { return 0 }
+            let .Some(c2_count) = bloodbuzz.reader.read_u16(gpos, soff + 14) else { return 0 }
+            let c1 = bloodbuzz.ot.class_def(gpos, soff + cd1_rel.to_u64(), buf.infos[pos].glyph_id)
+            let c2 = bloodbuzz.ot.class_def(gpos, soff + cd2_rel.to_u64(), second_gid)
+            if c1 >= c1_count || c2 >= c2_count {
+                bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+                return 0
+            }
+            // Fast path for the 99% common kerning case: vfmt1 == 4 (X_ADVANCE only), vfmt2 == 0
+            if vfmt1 == 4 && vfmt2 == 0 {
+                let rec_off = soff + 16 + (c1.to_u64() * c2_count.to_u64() + c2.to_u64()) * 2
+                if rec_off + 2 <= gpos.len() {
+                    let raw_u = (gpos[rec_off].to_u16() << 8) | gpos[rec_off + 1].to_u16()
+                    if raw_u != 0 {
+                        let v_i32 = if raw_u >= 32768 { raw_u.to_i32() - 65536 } else { raw_u.to_i32() }
+                        buf.pos[pos].x_advance += bloodbuzz.metrics.scale_x(m, v_i32)
+                        bloodbuzz.buffer.unsafe_to_break(mut buf, pos, next_pos + 1)
+                    } else if buf.produce_unsafe_to_concat {
+                        bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+                    }
+                    return next_pos - pos
+                }
+                return 0
+            }
+            let rec_off = soff + 16 + (c1.to_u64() * c2_count.to_u64() + c2.to_u64()) * (sz1 + sz2)
+            let p1 = buf.pos[pos]
+            let applied1 = apply_value_record(gpos, soff, rec_off, vfmt1, gdef, vc, m, mut p1)
+            buf.pos[pos] = p1
+            let applied2 = false
+            if vfmt2 != 0 {
+                let p2 = buf.pos[next_pos]
+                applied2 = apply_value_record(gpos, soff, rec_off + sz1, vfmt2, gdef, vc, m, mut p2)
+                buf.pos[next_pos] = p2
+            }
+            if applied1 || applied2 {
+                bloodbuzz.buffer.unsafe_to_break(mut buf, pos, next_pos + 1)
+            } else {
+                bloodbuzz.buffer.unsafe_to_concat(mut buf, pos, next_pos + 1)
+            }
+            if applied2 { return next_pos - pos + 1 }
+            return next_pos - pos
+        }
+
+    0
+}
+
+/// Reverse cursive attachment chain from `i` so it ends at `new_parent` (HarfRust `reverse_cursive_minor_offset`).
+priv fn reverse_cursive_minor_offset(
+    mut buf: bloodbuzz.buffer.Buffer,
+    start_i: u64,
+    is_horiz: bool,
+    new_parent: u64,
+) {
+    let n = buf.pos.len()
+    if start_i >= n { return }
+    let first_ch = buf.pos[start_i].attach_chain
+    if first_ch == 0 || (buf.pos[start_i].attach_type & ATTACH_TYPE_CURSIVE) == 0 { return }
+    let links_i: Vec<u64> = []
+    let links_j: Vec<u64> = []
+    let links_c: Vec<i16> = []
+    let links_t: Vec<u8> = []
+    let cur = start_i
+    for _ in 0u32..65u32 {
+        if cur >= n { break }
+        let ch = buf.pos[cur].attach_chain
+        let at = buf.pos[cur].attach_type
+        if ch == 0 || (at & ATTACH_TYPE_CURSIVE) == 0 { break }
+        buf.pos[cur].attach_chain = 0
+        let j_s = cur.to_i64() + ch.to_i64()
+        if j_s < 0 || j_s.to_u64() >= n || j_s.to_u64() == new_parent { break }
+        let j = j_s.to_u64()
+        links_i.push(cur)
+        links_j.push(j)
+        links_c.push(ch)
+        links_t.push(at)
+        cur = j
+    }
+    let k = links_i.len()
+    while k > 0 {
+        k -= 1
+        let li = links_i[k]
+        let lj = links_j[k]
+        let lc = links_c[k]
+        let lt = links_t[k]
+        if is_horiz {
+            buf.pos[lj].y_offset = -buf.pos[li].y_offset
+        } else {
+            buf.pos[lj].x_offset = -buf.pos[li].x_offset
+        }
+        buf.pos[lj].attach_chain = -lc
+        buf.pos[lj].attach_type = lt
+    }
+}
+
+/// GPOS Lookup 3: Cursive Attachment Positioning (Format 1, matching HarfRust `CursivePos1::apply`).
+@overflow(wrap)
+priv fn apply_cursive_pos(
+    gpos: [u8],
+    soff: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    lflag: u16,
+    mfs: u16,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { return 0 }
+    if fmt != 1 { return 0 }
+    let .Some(cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+    let .Some(count) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+    let .Some(cov_this) = bloodbuzz.ot.coverage_index(gpos, soff + cov_rel.to_u64(), buf.infos[pos].glyph_id) else { return 0 }
+    if cov_this >= count { return 0 }
+
+    let .Some(entry_rel) = bloodbuzz.reader.read_u16(gpos, soff + 6 + cov_this.to_u64() * 4) else { return 0 }
+    if entry_rel == 0 { return 0 }
+
+    let .Some(prev_pos) = bloodbuzz.ot.prev_glyph(buf.infos.view_of(), pos, gdef, gdef_info, lflag, mfs) else { return 0 }
+    let .Some(cov_prev) = bloodbuzz.ot.coverage_index(gpos, soff + cov_rel.to_u64(), buf.infos[prev_pos].glyph_id) else { return 0 }
+    if cov_prev >= count { return 0 }
+    let .Some(exit_rel) = bloodbuzz.reader.read_u16(gpos, soff + 6 + cov_prev.to_u64() * 4 + 2) else { return 0 }
+    if exit_rel == 0 { return 0 }
+
+    let .Some(exit_a) = read_anchor(gpos, soff + exit_rel.to_u64(), gdef, vc) else { return 0 }
+    let .Some(entry_a) = read_anchor(gpos, soff + entry_rel.to_u64(), gdef, vc) else { return 0 }
+
+    let x_offset: i32 = 0
+    let y_offset: i32 = 0
+    let exit_x: i32 = 0
+    let exit_y: i32 = 0
+    let entry_x: i32 = 0
+    let entry_y: i32 = 0
+    if !vc.active && m.scale_x == m.upem.to_i32() && m.scale_y == m.upem.to_i32() {
+        exit_x = exit_a.x.to_i32()
+        exit_y = exit_a.y.to_i32()
+        entry_x = entry_a.x.to_i32()
+        entry_y = entry_a.y.to_i32()
+        x_offset = entry_x - exit_x
+        y_offset = entry_y - exit_y
+    } else {
+        let exit_x_u = bloodbuzz.metrics.scale_x_unrounded(m, exit_a.x)
+        let exit_y_u = bloodbuzz.metrics.scale_y_unrounded(m, exit_a.y)
+        let entry_x_u = bloodbuzz.metrics.scale_x_unrounded(m, entry_a.x)
+        let entry_y_u = bloodbuzz.metrics.scale_y_unrounded(m, entry_a.y)
+        x_offset = bloodbuzz.var.hb_round(entry_x_u - exit_x_u)
+        y_offset = bloodbuzz.var.hb_round(entry_y_u - exit_y_u)
+        exit_x = bloodbuzz.var.hb_round(exit_x_u)
+        exit_y = bloodbuzz.var.hb_round(exit_y_u)
+        entry_x = bloodbuzz.var.hb_round(entry_x_u)
+        entry_y = bloodbuzz.var.hb_round(entry_y_u)
+    }
+
+    let i = prev_pos
+    let j = pos
+    bloodbuzz.buffer.unsafe_to_break(mut buf, i, j + 1)
+    let is_horiz = (dir != .Ttb && dir != .Btt)
+
+    if dir == .Ltr {
+        buf.pos[i].x_advance = exit_x + buf.pos[i].x_offset
+        let d = entry_x + buf.pos[j].x_offset
+        buf.pos[j].x_advance -= d
+        buf.pos[j].x_offset -= d
+    } else if dir == .Rtl {
+        let d = exit_x + buf.pos[i].x_offset
+        buf.pos[i].x_advance -= d
+        buf.pos[i].x_offset -= d
+        buf.pos[j].x_advance = entry_x + buf.pos[j].x_offset
+    } else if dir == .Ttb {
+        buf.pos[i].y_advance = exit_y + buf.pos[i].y_offset
+        let d = entry_y + buf.pos[j].y_offset
+        buf.pos[j].y_advance -= d
+        buf.pos[j].y_offset -= d
+    } else if dir == .Btt {
+        let d = exit_y + buf.pos[i].y_offset
+        buf.pos[i].y_advance -= d
+        buf.pos[i].y_offset -= d
+        buf.pos[j].y_advance = entry_y
+    }
+
+    let child = i
+    let parent = j
+    if (lflag & bloodbuzz.ot.LOOKUP_FLAG_RIGHT_TO_LEFT) == 0 {
+        child = j
+        parent = i
+        x_offset = -x_offset
+        y_offset = -y_offset
+    }
+
+    reverse_cursive_minor_offset(mut buf, child, is_horiz, parent)
+
+    let chain_i64 = parent.to_i64() - child.to_i64()
+    let chain: i16 = if chain_i64 > 32767 || chain_i64 <= -32768 { 0i16 } else { chain_i64.to_i16() }
+    buf.pos[child].attach_type = ATTACH_TYPE_CURSIVE
+    buf.pos[child].attach_chain = chain
+    if is_horiz {
+        buf.pos[child].y_offset = y_offset
+    } else {
+        buf.pos[child].x_offset = x_offset
+    }
+    buf.has_gpos_attachment = true
+
+    // If parent was attached to child, separate them (HarfBuzz issue #2469)
+    if chain != 0 && buf.pos[parent].attach_chain == -chain {
+        buf.pos[parent].attach_chain = 0
+        if is_horiz {
+            buf.pos[parent].y_offset = 0
+        } else {
+            buf.pos[parent].x_offset = 0
+        }
+    }
+    1
+}
+
+/// Compute cross-direction offset of `index`, summed along its cursive chain (matching HarfRust `gpos::cross_offset`).
+priv fn cross_offset(buf: bloodbuzz.buffer.Buffer, index_in: u64, is_horiz: bool) -> i32 {
+    let n = buf.pos.len()
+    if index_in >= n { return 0 }
+    let idx = index_in
+    let offset = if is_horiz { buf.pos[idx].y_offset } else { buf.pos[idx].x_offset }
+    let steps: u64 = 1
+    while steps < n {
+        let p = buf.pos[idx]
+        if (p.attach_type & ATTACH_TYPE_CURSIVE) == 0 || p.attach_chain == 0 {
+            break
+        }
+        let parent_i = idx.to_i64() + p.attach_chain.to_i64()
+        if parent_i < 0 || parent_i.to_u64() >= n { break }
+        idx = parent_i.to_u64()
+        offset += if is_horiz { buf.pos[idx].y_offset } else { buf.pos[idx].x_offset }
+        steps += 1
+    }
+    offset
+}
+
+/// Helper to attach mark at `mark_pos` to base at `base_pos` via two anchors.
+priv fn attach_mark(
+    mut buf: bloodbuzz.buffer.Buffer,
+    mark_pos: u64,
+    base_pos: u64,
+    base_a: Anchor,
+    mark_a: Anchor,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+) {
+    let is_horiz = (dir != .Ttb && dir != .Btt)
+    let base_off = cross_offset(buf, base_pos, is_horiz)
+    bloodbuzz.buffer.unsafe_to_break(mut buf, base_pos, mark_pos + 1)
+    let x_off = bloodbuzz.metrics.scale_x_f(m, base_a.x - mark_a.x)
+    let y_off = bloodbuzz.metrics.scale_y_f(m, base_a.y - mark_a.y)
+    buf.pos[mark_pos].x_offset = if is_horiz { x_off } else { x_off + base_off }
+    buf.pos[mark_pos].y_offset = if is_horiz { y_off + base_off } else { y_off }
+    buf.pos[mark_pos].attach_type = ATTACH_TYPE_MARK
+    buf.pos[mark_pos].attach_chain = (base_pos.to_i64() - mark_pos.to_i64()).to_i16()
+    buf.has_gpos_attachment = true
+}
+
+/// Helper to check if glyph at `idx` is a mark (GDEF or Unicode GC fallback).
+priv fn info_is_mark(gdef: [u8], gdef_info: bloodbuzz.ot.GdefInfo, info: bloodbuzz.buffer.GlyphInfo) -> bool {
+    if gdef_info.has_gdef && gdef_info.glyph_class_off != 0 {
+        let gc: u16 = if info.gdef_class != 0xFF {
+            info.gdef_class.to_u16()
+        } else {
+            bloodbuzz.ot.gdef_glyph_class(gdef, gdef_info, info.glyph_id)
+        }
+        return gc == bloodbuzz.ot.GDEF_CLASS_MARK
+    }
+    bloodbuzz.unicode.general_category(info.codepoint) == bloodbuzz.unicode.GC_NON_SPACING_MARK
+}
+
+/// HarfBuzz `accept_base` (issues #740, #1020): skip non-first glyphs of a multiple substitution unless broken by a mark.
+priv fn accept_base(gdef: [u8], gdef_info: bloodbuzz.ot.GdefInfo, infos: [bloodbuzz.buffer.GlyphInfo], idx: u64) -> bool {
+    let info = infos[idx]
+    let lc = bloodbuzz.buffer.get_lig_comp(info)
+    if !info.is_multiplied || lc == 0 || idx == 0 { return true }
+    let prev = infos[idx - 1]
+    info_is_mark(gdef, gdef_info, prev) ||
+        !prev.is_multiplied ||
+        bloodbuzz.buffer.get_lig_id(info) != bloodbuzz.buffer.get_lig_id(prev) ||
+        lc != bloodbuzz.buffer.get_lig_comp(prev) + 1
+}
+
+/// HarfBuzz `accept_ligature` (issue #4969): skip non-first glyphs of a multiple substitution.
+priv fn accept_ligature(infos: [bloodbuzz.buffer.GlyphInfo], idx: u64) -> bool {
+    let info = infos[idx]
+    !info.is_multiplied || bloodbuzz.buffer.get_lig_comp(info) == 0
+}
+
+/// GPOS Lookup 4: Mark-to-Base Attachment Positioning (Format 1).
+@overflow(wrap)
+priv fn apply_mark_base_pos(
+    gpos: [u8],
+    soff: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    depth: u32,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { return 0 }
+    if fmt != 1 { return 0 }
+    let .Some(mark_cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+    let .Some(base_cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+    let .Some(class_count) = bloodbuzz.reader.read_u16(gpos, soff + 6) else { return 0 }
+    let .Some(mark_arr_rel) = bloodbuzz.reader.read_u16(gpos, soff + 8) else { return 0 }
+    let .Some(base_arr_rel) = bloodbuzz.reader.read_u16(gpos, soff + 10) else { return 0 }
+
+    let .Some(mark_idx) = bloodbuzz.ot.coverage_index(gpos, soff + mark_cov_rel.to_u64(), buf.infos[pos].glyph_id) else { return 0 }
+    let base_cov_off = soff + base_cov_rel.to_u64()
+
+    // Search backwards for the previous non-mark, non-default-ignorable glyph (with HarfBuzz `accept_base`)
+    let base_pos = pos
+    let found_base = false
+    while base_pos > 0 {
+        base_pos -= 1
+        if buf.infos[base_pos].is_default_ignorable && !buf.infos[base_pos].is_substituted { continue }
+        if info_is_mark(gdef, gdef_info, buf.infos[base_pos]) { continue }
+        if !accept_base(gdef, gdef_info, buf.infos.view_of(), base_pos) &&
+           bloodbuzz.ot.coverage_index(gpos, base_cov_off, buf.infos[base_pos].glyph_id).is_none() {
+            continue
+        }
+        found_base = true
+        break
+    }
+    if !found_base { return 0 }
+    if depth == 0 && !feature_active_at(pl, base_pos) { return 0 }
+
+    let .Some(base_idx) = bloodbuzz.ot.coverage_index(gpos, base_cov_off, buf.infos[base_pos].glyph_id) else { return 0 }
+
+    let mark_arr = soff + mark_arr_rel.to_u64()
+    let .Some(mark_count) = bloodbuzz.reader.read_u16(gpos, mark_arr) else { return 0 }
+    if mark_idx >= mark_count { return 0 }
+    let .Some(mark_cls) = bloodbuzz.reader.read_u16(gpos, mark_arr + 2 + mark_idx.to_u64() * 4) else { return 0 }
+    let .Some(mark_anc_rel) = bloodbuzz.reader.read_u16(gpos, mark_arr + 2 + mark_idx.to_u64() * 4 + 2) else { return 0 }
+    if mark_cls >= class_count || mark_anc_rel == 0 { return 0 }
+
+    let base_arr = soff + base_arr_rel.to_u64()
+    let .Some(base_count) = bloodbuzz.reader.read_u16(gpos, base_arr) else { return 0 }
+    if base_idx >= base_count { return 0 }
+    let base_anc_pos = base_arr + 2 + (base_idx.to_u64() * class_count.to_u64() + mark_cls.to_u64()) * 2
+    let .Some(base_anc_rel) = bloodbuzz.reader.read_u16(gpos, base_anc_pos) else { return 0 }
+    if base_anc_rel == 0 { return 0 }
+
+    let .Some(mark_a) = read_anchor(gpos, mark_arr + mark_anc_rel.to_u64(), gdef, vc) else { return 0 }
+    let .Some(base_a) = read_anchor(gpos, base_arr + base_anc_rel.to_u64(), gdef, vc) else { return 0 }
+
+    attach_mark(mut buf, pos, base_pos, base_a, mark_a, m, dir)
+    1
+}
+
+/// GPOS Lookup 5: Mark-to-Ligature Attachment Positioning (Format 1).
+priv fn apply_mark_lig_pos(
+    gpos: [u8],
+    soff: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    depth: u32,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { return 0 }
+    if fmt != 1 { return 0 }
+    let .Some(mark_cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+    let .Some(lig_cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+    let .Some(class_count) = bloodbuzz.reader.read_u16(gpos, soff + 6) else { return 0 }
+    let .Some(mark_arr_rel) = bloodbuzz.reader.read_u16(gpos, soff + 8) else { return 0 }
+    let .Some(lig_arr_rel) = bloodbuzz.reader.read_u16(gpos, soff + 10) else { return 0 }
+
+    let .Some(mark_idx) = bloodbuzz.ot.coverage_index(gpos, soff + mark_cov_rel.to_u64(), buf.infos[pos].glyph_id) else { return 0 }
+    let lig_cov_off = soff + lig_cov_rel.to_u64()
+
+    let lig_pos = pos
+    let found_lig = false
+    while lig_pos > 0 {
+        lig_pos -= 1
+        if buf.infos[lig_pos].is_default_ignorable && !buf.infos[lig_pos].is_substituted { continue }
+        if info_is_mark(gdef, gdef_info, buf.infos[lig_pos]) { continue }
+        if !accept_ligature(buf.infos.view_of(), lig_pos) &&
+           bloodbuzz.ot.coverage_index(gpos, lig_cov_off, buf.infos[lig_pos].glyph_id).is_none() {
+            continue
+        }
+        found_lig = true
+        break
+    }
+    if !found_lig { return 0 }
+    if depth == 0 && !feature_active_at(pl, lig_pos) { return 0 }
+
+    let .Some(lig_idx) = bloodbuzz.ot.coverage_index(gpos, lig_cov_off, buf.infos[lig_pos].glyph_id) else { return 0 }
+
+    let mark_arr = soff + mark_arr_rel.to_u64()
+    let .Some(mark_count) = bloodbuzz.reader.read_u16(gpos, mark_arr) else { return 0 }
+    if mark_idx >= mark_count { return 0 }
+    let .Some(mark_cls) = bloodbuzz.reader.read_u16(gpos, mark_arr + 2 + mark_idx.to_u64() * 4) else { return 0 }
+    let .Some(mark_anc_rel) = bloodbuzz.reader.read_u16(gpos, mark_arr + 2 + mark_idx.to_u64() * 4 + 2) else { return 0 }
+    if mark_cls >= class_count || mark_anc_rel == 0 { return 0 }
+
+    let lig_arr = soff + lig_arr_rel.to_u64()
+    let .Some(lig_count) = bloodbuzz.reader.read_u16(gpos, lig_arr) else { return 0 }
+    if lig_idx >= lig_count { return 0 }
+    let .Some(lig_attach_rel) = bloodbuzz.reader.read_u16(gpos, lig_arr + 2 + lig_idx.to_u64() * 2) else { return 0 }
+    if lig_attach_rel == 0 { return 0 }
+    let lig_attach = lig_arr + lig_attach_rel.to_u64()
+    let .Some(comp_count) = bloodbuzz.reader.read_u16(gpos, lig_attach) else { return 0 }
+    if comp_count == 0 { return 0 }
+
+    // HarfBuzz `MarkLigPos1::apply`: 1-based `lig_comp` when sharing `lig_id`, else last component
+    let lig_id_base = bloodbuzz.buffer.get_lig_id(buf.infos[lig_pos])
+    let lig_id_mark = bloodbuzz.buffer.get_lig_id(buf.infos[pos])
+    let mark_comp = bloodbuzz.buffer.get_lig_comp(buf.infos[pos]).to_u64()
+    let comp_1based: u64 = if lig_id_base != 0 && lig_id_base == lig_id_mark && mark_comp > 0 {
+        if mark_comp < comp_count.to_u64() { mark_comp } else { comp_count.to_u64() }
+    } else {
+        comp_count.to_u64()
+    }
+    let comp_idx = comp_1based - 1
+    let lig_anc_pos = lig_attach + 2 + (comp_idx * class_count.to_u64() + mark_cls.to_u64()) * 2
+    let .Some(lig_anc_rel) = bloodbuzz.reader.read_u16(gpos, lig_anc_pos) else { return 0 }
+    if lig_anc_rel == 0 { return 0 }
+
+    let .Some(mark_a) = read_anchor(gpos, mark_arr + mark_anc_rel.to_u64(), gdef, vc) else { return 0 }
+    let .Some(lig_a) = read_anchor(gpos, lig_attach + lig_anc_rel.to_u64(), gdef, vc) else { return 0 }
+
+    attach_mark(mut buf, pos, lig_pos, lig_a, mark_a, m, dir)
+    1
+}
+
+/// GPOS Lookup 6: Mark-to-Mark Attachment Positioning (Format 1).
+@overflow(wrap)
+priv fn apply_mark_mark_pos(
+    gpos: [u8],
+    soff: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    lflag: u16,
+    mfs: u16,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    depth: u32,
+    pos: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { return 0 }
+    if fmt != 1 { return 0 }
+    let .Some(m1_cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+    let .Some(m2_cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+    let .Some(class_count) = bloodbuzz.reader.read_u16(gpos, soff + 6) else { return 0 }
+    let .Some(m1_arr_rel) = bloodbuzz.reader.read_u16(gpos, soff + 8) else { return 0 }
+    let .Some(m2_arr_rel) = bloodbuzz.reader.read_u16(gpos, soff + 10) else { return 0 }
+
+    let .Some(m1_idx) = bloodbuzz.ot.coverage_index(gpos, soff + m1_cov_rel.to_u64(), buf.infos[pos].glyph_id) else { return 0 }
+
+    // Mask off IGNORE_BASE/LIGATURE/MARKS flags (keeping mark attachment type / filtering set, matching `MarkMarkPos1::apply`)
+    let mm_flag = lflag & (0xFFFFu16 ^ (bloodbuzz.ot.LOOKUP_FLAG_IGNORE_BASE_GLYPHS | bloodbuzz.ot.LOOKUP_FLAG_IGNORE_LIGATURES | bloodbuzz.ot.LOOKUP_FLAG_IGNORE_MARKS))
+    let .Some(prev_pos) = bloodbuzz.ot.prev_glyph(buf.infos.view_of(), pos, gdef, gdef_info, mm_flag, mfs) else { return 0 }
+    if depth == 0 && !feature_active_at(pl, prev_pos) { return 0 }
+    if !info_is_mark(gdef, gdef_info, buf.infos[prev_pos]) { return 0 }
+
+    // Check lig_id / lig_comp compatibility (matching HarfRust `MarkMarkPos1::apply`, gpos.rs:1564-1578)
+    let id1 = bloodbuzz.buffer.get_lig_id(buf.infos[pos])
+    let comp1 = bloodbuzz.buffer.get_lig_comp(buf.infos[pos])
+    let id2 = bloodbuzz.buffer.get_lig_id(buf.infos[prev_pos])
+    let comp2 = bloodbuzz.buffer.get_lig_comp(buf.infos[prev_pos])
+    let lig_ok = if id1 == id2 {
+        id1 == 0 || comp1 == comp2
+    } else {
+        (id1 > 0 && comp1 == 0) || (id2 > 0 && comp2 == 0)
+    }
+    if !lig_ok { return 0 }
+
+    let .Some(m2_idx) = bloodbuzz.ot.coverage_index(gpos, soff + m2_cov_rel.to_u64(), buf.infos[prev_pos].glyph_id) else { return 0 }
+
+    let m1_arr = soff + m1_arr_rel.to_u64()
+    let .Some(m1_count) = bloodbuzz.reader.read_u16(gpos, m1_arr) else { return 0 }
+    if m1_idx >= m1_count { return 0 }
+    let .Some(mark_cls) = bloodbuzz.reader.read_u16(gpos, m1_arr + 2 + m1_idx.to_u64() * 4) else { return 0 }
+    let .Some(m1_anc_rel) = bloodbuzz.reader.read_u16(gpos, m1_arr + 2 + m1_idx.to_u64() * 4 + 2) else { return 0 }
+    if mark_cls >= class_count || m1_anc_rel == 0 { return 0 }
+
+    let m2_arr = soff + m2_arr_rel.to_u64()
+    let .Some(m2_count) = bloodbuzz.reader.read_u16(gpos, m2_arr) else { return 0 }
+    if m2_idx >= m2_count { return 0 }
+    let m2_anc_pos = m2_arr + 2 + (m2_idx.to_u64() * class_count.to_u64() + mark_cls.to_u64()) * 2
+    let .Some(m2_anc_rel) = bloodbuzz.reader.read_u16(gpos, m2_anc_pos) else { return 0 }
+    if m2_anc_rel == 0 { return 0 }
+
+    let .Some(m1_a) = read_anchor(gpos, m1_arr + m1_anc_rel.to_u64(), gdef, vc) else { return 0 }
+    let .Some(m2_a) = read_anchor(gpos, m2_arr + m2_anc_rel.to_u64(), gdef, vc) else { return 0 }
+
+    attach_mark(mut buf, pos, prev_pos, m2_a, m1_a, m, dir)
+    1
+}
+
+/// Apply GPOS sequence lookup records `(sequenceIndex, lookupListIndex)` without heap allocation.
+priv fn apply_gpos_seq_lookups(
+    gpos: [u8],
+    lookup_list_off: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    lflag: u16,
+    mfs: u16,
+    rec_off: u64,
+    rec_count: u64,
+    start_pos: u64,
+    end_pos: u64,
+    depth: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    for ri in 0..rec_count {
+        let .Some(seq_idx) = bloodbuzz.reader.read_u16(gpos, rec_off + ri * 4) else { continue }
+        let .Some(l_idx) = bloodbuzz.reader.read_u16(gpos, rec_off + ri * 4 + 2) else { continue }
+        let target_pos = start_pos
+        let ok = true
+        for _ in 0..seq_idx.to_u64() {
+            let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), target_pos, gdef, gdef_info, lflag, mfs) else {
+                ok = false
+                break
+            }
+            target_pos = nxt
+        }
+        if !ok || target_pos >= end_pos { continue }
+        let _ = apply_gpos_lookup_at(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, l_idx, target_pos, depth + 1, mut buf)
+    }
+    if end_pos > start_pos { end_pos - start_pos } else { 1 }
+}
+
+/// GPOS Lookup 7: Contextual Positioning (Formats 1, 2, 3).
+@overflow(wrap)
+priv fn apply_context_pos(
+    gpos: [u8],
+    lookup_list_off: u64,
+    soff: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    lflag: u16,
+    mfs: u16,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    pos: u64,
+    depth: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { return 0 }
+
+    if fmt == 1 {
+        let .Some(cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+        let .Some(set_count) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+        let .Some(cov_idx) = bloodbuzz.ot.coverage_index(gpos, soff + cov_rel.to_u64(), buf.infos[pos].glyph_id) else { return 0 }
+        if cov_idx >= set_count { return 0 }
+        let .Some(set_rel) = bloodbuzz.reader.read_u16(gpos, soff + 6 + cov_idx.to_u64() * 2) else { return 0 }
+        if set_rel == 0 { return 0 }
+        let set_off = soff + set_rel.to_u64()
+        let .Some(rule_count) = bloodbuzz.reader.read_u16(gpos, set_off) else { return 0 }
+        for ri in 0..rule_count.to_u64() {
+            let .Some(rule_rel) = bloodbuzz.reader.read_u16(gpos, set_off + 2 + ri * 2) else { continue }
+            let rule_off = set_off + rule_rel.to_u64()
+            let .Some(gcount) = bloodbuzz.reader.read_u16(gpos, rule_off) else { continue }
+            let .Some(lcount) = bloodbuzz.reader.read_u16(gpos, rule_off + 2) else { continue }
+            if gcount == 0 { continue }
+            let cur = pos
+            let ok = true
+            for gi in 1..gcount.to_u64() {
+                let .Some(want) = bloodbuzz.reader.read_u16(gpos, rule_off + 4 + (gi - 1) * 2) else { ok = false; break }
+                let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), cur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                if buf.infos[nxt].glyph_id != want.to_u32() { ok = false; break }
+                cur = nxt
+            }
+            if ok {
+                let end_m = cur + 1
+                bloodbuzz.buffer.unsafe_to_break(mut buf, pos, end_m)
+                let rec_off = rule_off + 4 + (gcount.to_u64() - 1) * 2
+                return apply_gpos_seq_lookups(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, lflag, mfs, rec_off, lcount.to_u64(), pos, end_m, depth, mut buf)
+            }
+        }
+        return 0
+    }
+
+    if fmt == 2 {
+        let glen = gpos.len()
+        if soff + 8 > glen { return 0 }
+        let cov_rel = ((gpos[soff + 2].to_u64() << 8) | gpos[soff + 3].to_u64())
+        let cd_rel = ((gpos[soff + 4].to_u64() << 8) | gpos[soff + 5].to_u64())
+        let set_count = ((gpos[soff + 6].to_u16() << 8) | gpos[soff + 7].to_u16())
+        let g0 = buf.infos[pos].glyph_id
+        if bloodbuzz.ot.coverage_index(gpos, soff + cov_rel, g0).is_none() { return 0 }
+        let cd_off = soff + cd_rel
+        let first_cls = bloodbuzz.ot.class_def(gpos, cd_off, g0)
+        if first_cls >= set_count { return 0 }
+        let sr_off = soff + 8 + first_cls.to_u64() * 2
+        if sr_off + 2 > glen { return 0 }
+        let set_rel = ((gpos[sr_off].to_u64() << 8) | gpos[sr_off + 1].to_u64())
+        if set_rel == 0 { return 0 }
+        let set_off = soff + set_rel
+        if set_off + 2 > glen { return 0 }
+        let rule_count = ((gpos[set_off].to_u64() << 8) | gpos[set_off + 1].to_u64())
+
+        let in_st: [u8; 8] = [0u8; 8]
+        let in_pos: [u64; 8] = [0u64; 8]
+        let in_cls: [u16; 8] = [0u16; 8]
+
+        for ri in 0..rule_count {
+            let rr_off = set_off + 2 + ri * 2
+            if rr_off + 2 > glen { continue }
+            let rule_off = set_off + ((gpos[rr_off].to_u64() << 8) | gpos[rr_off + 1].to_u64())
+            if rule_off + 4 > glen { continue }
+            let gcount = ((gpos[rule_off].to_u64() << 8) | gpos[rule_off + 1].to_u64())
+            let lcount = ((gpos[rule_off + 2].to_u64() << 8) | gpos[rule_off + 3].to_u64())
+            if gcount == 0 { continue }
+            let cur = pos
+            let ok = true
+            for gi in 1..gcount {
+                let wo = rule_off + 4 + (gi - 1) * 2
+                if wo + 2 > glen { ok = false; break }
+                let want_cls = ((gpos[wo].to_u16() << 8) | gpos[wo + 1].to_u16())
+                if gi <= 8 {
+                    let slot = gi - 1
+                    let st = in_st[slot]
+                    if st == 0u8 {
+                        if bloodbuzz.ot.next_glyph(buf.infos.view_of(), cur, gdef, gdef_info, lflag, mfs) is .Some(nxt) {
+                            in_st[slot] = 1u8
+                            in_pos[slot] = nxt
+                            in_cls[slot] = bloodbuzz.ot.class_def(gpos, cd_off, buf.infos[nxt].glyph_id)
+                        } else {
+                            in_st[slot] = 2u8
+                        }
+                        st = in_st[slot]
+                    }
+                    if st == 2u8 || in_cls[slot] != want_cls { ok = false; break }
+                    cur = in_pos[slot]
+                } else {
+                    let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), cur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                    if bloodbuzz.ot.class_def(gpos, cd_off, buf.infos[nxt].glyph_id) != want_cls { ok = false; break }
+                    cur = nxt
+                }
+            }
+            if ok {
+                let end_m = cur + 1
+                bloodbuzz.buffer.unsafe_to_break(mut buf, pos, end_m)
+                let rec_off = rule_off + 4 + (gcount - 1) * 2
+                return apply_gpos_seq_lookups(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, lflag, mfs, rec_off, lcount, pos, end_m, depth, mut buf)
+            }
+        }
+        return 0
+    }
+
+    if fmt == 3 {
+        let .Some(gcount) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+        let .Some(lcount) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+        if gcount == 0 { return 0 }
+        let cur = pos
+        for gi in 0..gcount.to_u64() {
+            let .Some(cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 6 + gi * 2) else { return 0 }
+            if gi > 0 {
+                let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), cur, gdef, gdef_info, lflag, mfs) else { return 0 }
+                cur = nxt
+            }
+            if bloodbuzz.ot.coverage_index(gpos, soff + cov_rel.to_u64(), buf.infos[cur].glyph_id).is_none() { return 0 }
+        }
+        let end_m = cur + 1
+        bloodbuzz.buffer.unsafe_to_break(mut buf, pos, end_m)
+        let rec_off = soff + 6 + gcount.to_u64() * 2
+        return apply_gpos_seq_lookups(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, lflag, mfs, rec_off, lcount.to_u64(), pos, end_m, depth, mut buf)
+    }
+
+    0
+}
+
+/// GPOS Lookup 8: Chained Contextual Positioning (Formats 1, 2, 3).
+@overflow(wrap)
+priv fn apply_chain_context_pos(
+    gpos: [u8],
+    lookup_list_off: u64,
+    soff: u64,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    vc: bloodbuzz.var.VarCoords,
+    lflag: u16,
+    mfs: u16,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    pl: bloodbuzz.ot.PlannedLookup,
+    pos: u64,
+    depth: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) -> u64 {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(gpos, soff) else { return 0 }
+
+    if fmt == 1 {
+        let .Some(cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+        let .Some(set_count) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+        let .Some(cov_idx) = bloodbuzz.ot.coverage_index(gpos, soff + cov_rel.to_u64(), buf.infos[pos].glyph_id) else { return 0 }
+        if cov_idx >= set_count { return 0 }
+        let .Some(set_rel) = bloodbuzz.reader.read_u16(gpos, soff + 6 + cov_idx.to_u64() * 2) else { return 0 }
+        if set_rel == 0 { return 0 }
+        let set_off = soff + set_rel.to_u64()
+        let .Some(rule_count) = bloodbuzz.reader.read_u16(gpos, set_off) else { return 0 }
+        for ri in 0..rule_count.to_u64() {
+            let .Some(rule_rel) = bloodbuzz.reader.read_u16(gpos, set_off + 2 + ri * 2) else { continue }
+            let p = set_off + rule_rel.to_u64()
+            let .Some(back_count) = bloodbuzz.reader.read_u16(gpos, p) else { continue }
+            let back_arr = p + 2
+            let in_off = back_arr + back_count.to_u64() * 2
+            let .Some(in_count) = bloodbuzz.reader.read_u16(gpos, in_off) else { continue }
+            if in_count == 0 { continue }
+            let in_arr = in_off + 2
+            let look_off = in_arr + (in_count.to_u64() - 1) * 2
+            let .Some(look_count) = bloodbuzz.reader.read_u16(gpos, look_off) else { continue }
+            let look_arr = look_off + 2
+            let seq_off = look_arr + look_count.to_u64() * 2
+            let .Some(seq_count) = bloodbuzz.reader.read_u16(gpos, seq_off) else { continue }
+
+            let ok = true
+            let bcur = pos
+            for bi in 0..back_count.to_u64() {
+                let .Some(want) = bloodbuzz.reader.read_u16(gpos, back_arr + bi * 2) else { ok = false; break }
+                let .Some(prv) = bloodbuzz.ot.prev_glyph(buf.infos.view_of(), bcur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                if buf.infos[prv].glyph_id != want.to_u32() { ok = false; break }
+                bcur = prv
+            }
+            if !ok { continue }
+
+            let icur = pos
+            for ii in 1..in_count.to_u64() {
+                let .Some(want) = bloodbuzz.reader.read_u16(gpos, in_arr + (ii - 1) * 2) else { ok = false; break }
+                let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), icur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                if buf.infos[nxt].glyph_id != want.to_u32() { ok = false; break }
+                icur = nxt
+            }
+            if !ok { continue }
+
+            let lcur = icur
+            for li in 0..look_count.to_u64() {
+                let .Some(want) = bloodbuzz.reader.read_u16(gpos, look_arr + li * 2) else { ok = false; break }
+                let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), lcur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                if buf.infos[nxt].glyph_id != want.to_u32() { ok = false; break }
+                lcur = nxt
+            }
+            if !ok { continue }
+
+            bloodbuzz.buffer.unsafe_to_break(mut buf, bcur, lcur + 1)
+            return apply_gpos_seq_lookups(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, lflag, mfs, seq_off + 2, seq_count.to_u64(), pos, icur + 1, depth, mut buf)
+        }
+        return 0
+    }
+
+    if fmt == 2 {
+        let .Some(cov_rel) = bloodbuzz.reader.read_u16(gpos, soff + 2) else { return 0 }
+        let .Some(back_cd_rel) = bloodbuzz.reader.read_u16(gpos, soff + 4) else { return 0 }
+        let .Some(in_cd_rel) = bloodbuzz.reader.read_u16(gpos, soff + 6) else { return 0 }
+        let .Some(look_cd_rel) = bloodbuzz.reader.read_u16(gpos, soff + 8) else { return 0 }
+        let .Some(set_count) = bloodbuzz.reader.read_u16(gpos, soff + 10) else { return 0 }
+        if bloodbuzz.ot.coverage_index(gpos, soff + cov_rel.to_u64(), buf.infos[pos].glyph_id).is_none() { return 0 }
+        let back_cd = soff + back_cd_rel.to_u64()
+        let in_cd = soff + in_cd_rel.to_u64()
+        let look_cd = soff + look_cd_rel.to_u64()
+
+        let first_cls = bloodbuzz.ot.class_def(gpos, in_cd, buf.infos[pos].glyph_id)
+        if first_cls >= set_count { return 0 }
+        let .Some(set_rel) = bloodbuzz.reader.read_u16(gpos, soff + 12 + first_cls.to_u64() * 2) else { return 0 }
+        if set_rel == 0 { return 0 }
+        let set_off = soff + set_rel.to_u64()
+        let .Some(rule_count) = bloodbuzz.reader.read_u16(gpos, set_off) else { return 0 }
+
+        for ri in 0..rule_count.to_u64() {
+            let .Some(rule_rel) = bloodbuzz.reader.read_u16(gpos, set_off + 2 + ri * 2) else { continue }
+            let p = set_off + rule_rel.to_u64()
+            let .Some(back_count) = bloodbuzz.reader.read_u16(gpos, p) else { continue }
+            let back_arr = p + 2
+            let in_off = back_arr + back_count.to_u64() * 2
+            let .Some(in_count) = bloodbuzz.reader.read_u16(gpos, in_off) else { continue }
+            if in_count == 0 { continue }
+            let in_arr = in_off + 2
+            let look_off = in_arr + (in_count.to_u64() - 1) * 2
+            let .Some(look_count) = bloodbuzz.reader.read_u16(gpos, look_off) else { continue }
+            let look_arr = look_off + 2
+            let seq_off = look_arr + look_count.to_u64() * 2
+            let .Some(seq_count) = bloodbuzz.reader.read_u16(gpos, seq_off) else { continue }
+
+            let ok = true
+            let bcur = pos
+            for bi in 0..back_count.to_u64() {
+                let .Some(want) = bloodbuzz.reader.read_u16(gpos, back_arr + bi * 2) else { ok = false; break }
+                let .Some(prv) = bloodbuzz.ot.prev_glyph(buf.infos.view_of(), bcur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                if bloodbuzz.ot.class_def(gpos, back_cd, buf.infos[prv].glyph_id) != want { ok = false; break }
+                bcur = prv
+            }
+            if !ok { continue }
+
+            let icur = pos
+            for ii in 1..in_count.to_u64() {
+                let .Some(want) = bloodbuzz.reader.read_u16(gpos, in_arr + (ii - 1) * 2) else { ok = false; break }
+                let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), icur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                if bloodbuzz.ot.class_def(gpos, in_cd, buf.infos[nxt].glyph_id) != want { ok = false; break }
+                icur = nxt
+            }
+            if !ok { continue }
+
+            let lcur = icur
+            for li in 0..look_count.to_u64() {
+                let .Some(want) = bloodbuzz.reader.read_u16(gpos, look_arr + li * 2) else { ok = false; break }
+                let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), lcur, gdef, gdef_info, lflag, mfs) else { ok = false; break }
+                if bloodbuzz.ot.class_def(gpos, look_cd, buf.infos[nxt].glyph_id) != want { ok = false; break }
+                lcur = nxt
+            }
+            if !ok { continue }
+
+            bloodbuzz.buffer.unsafe_to_break(mut buf, bcur, lcur + 1)
+            return apply_gpos_seq_lookups(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, lflag, mfs, seq_off + 2, seq_count.to_u64(), pos, icur + 1, depth, mut buf)
+        }
+        return 0
+    }
+
+    if fmt == 3 {
+        let glen = gpos.len()
+        if soff + 4 > glen { return 0 }
+        let back_count = ((gpos[soff + 2].to_u64() << 8) | gpos[soff + 3].to_u64())
+        let back_arr = soff + 4
+        let in_off = back_arr + back_count * 2
+        if in_off + 4 > glen { return 0 }
+        let in_count = ((gpos[in_off].to_u64() << 8) | gpos[in_off + 1].to_u64())
+        if in_count == 0 { return 0 }
+        let in_arr = in_off + 2
+        // Fast reject on input[0] BEFORE reading lookahead/seq tables
+        let cov0_rel = ((gpos[in_arr].to_u64() << 8) | gpos[in_arr + 1].to_u64())
+        if bloodbuzz.ot.coverage_index(gpos, soff + cov0_rel, buf.infos[pos].glyph_id).is_none() { return 0 }
+
+        let look_off = in_arr + in_count * 2
+        if look_off + 2 > glen { return 0 }
+        let look_count = ((gpos[look_off].to_u64() << 8) | gpos[look_off + 1].to_u64())
+        let look_arr = look_off + 2
+        let seq_off = look_arr + look_count * 2
+        if seq_off + 2 > glen { return 0 }
+        let seq_count = ((gpos[seq_off].to_u64() << 8) | gpos[seq_off + 1].to_u64())
+        let lflag_m = lflag & 0xFF1Eu16
+        let fast_skip = (lflag_m == 0)
+        let fast_ign_marks = (lflag_m == 0x0008u16) && buf.infos[pos].gdef_class != 0xFF
+        let n_infos = buf.infos.len()
+
+        // Match remaining input glyphs
+        let icur = pos
+        for ii in 1..in_count {
+            let co = in_arr + ii * 2
+            if co + 2 > glen { return 0 }
+            let cov_rel = ((gpos[co].to_u64() << 8) | gpos[co + 1].to_u64())
+            if fast_skip && icur + 1 < n_infos && !buf.infos[icur + 1].is_default_ignorable {
+                icur += 1
+            } else if fast_ign_marks {
+                let s = icur + 1
+                while s < n_infos && (buf.infos[s].is_default_ignorable || buf.infos[s].gdef_class == 3u8) { s += 1 }
+                if s >= n_infos { return 0 }
+                icur = s
+            } else {
+                let .Some(nxt) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), icur, gdef, gdef_info, lflag, mfs) else { return 0 }
+                icur = nxt
+            }
+            if bloodbuzz.ot.coverage_index(gpos, soff + cov_rel, buf.infos[icur].glyph_id).is_none() { return 0 }
+        }
+
+        let bcur = pos
+        for bi in 0..back_count {
+            let co = back_arr + bi * 2
+            if co + 2 > glen { return 0 }
+            let cov_rel = ((gpos[co].to_u64() << 8) | gpos[co + 1].to_u64())
+            let prv: u64 = if fast_skip && bcur > 0 && !buf.infos[bcur - 1].is_default_ignorable {
+                bcur - 1
+            } else if fast_ign_marks {
+                let s = bcur
+                let found_p = false
+                while s > 0 {
+                    s -= 1
+                    if !buf.infos[s].is_default_ignorable && buf.infos[s].gdef_class != 3u8 {
+                        found_p = true
+                        break
+                    }
+                }
+                if !found_p { return 0 }
+                s
+            } else {
+                let .Some(p) = bloodbuzz.ot.prev_glyph(buf.infos.view_of(), bcur, gdef, gdef_info, lflag, mfs) else { return 0 }
+                p
+            }
+            if bloodbuzz.ot.coverage_index(gpos, soff + cov_rel, buf.infos[prv].glyph_id).is_none() { return 0 }
+            bcur = prv
+        }
+
+        let lcur = icur
+        for li in 0..look_count {
+            let co = look_arr + li * 2
+            if co + 2 > glen { return 0 }
+            let cov_rel = ((gpos[co].to_u64() << 8) | gpos[co + 1].to_u64())
+            let nxt: u64 = if fast_skip && lcur + 1 < n_infos && !buf.infos[lcur + 1].is_default_ignorable {
+                lcur + 1
+            } else if fast_ign_marks {
+                let s = lcur + 1
+                while s < n_infos && (buf.infos[s].is_default_ignorable || buf.infos[s].gdef_class == 3u8) { s += 1 }
+                if s >= n_infos { return 0 }
+                s
+            } else {
+                let .Some(nx) = bloodbuzz.ot.next_glyph(buf.infos.view_of(), lcur, gdef, gdef_info, lflag, mfs) else { return 0 }
+                nx
+            }
+            if bloodbuzz.ot.coverage_index(gpos, soff + cov_rel, buf.infos[nxt].glyph_id).is_none() { return 0 }
+            lcur = nxt
+        }
+
+        if buf.produce_flags { bloodbuzz.buffer.unsafe_to_break(mut buf, bcur, lcur + 1) }
+        return apply_gpos_seq_lookups(gpos, lookup_list_off, gdef, gdef_info, vc, m, dir, pl, lflag, mfs, seq_off + 2, seq_count, pos, icur + 1, depth, mut buf)
+    }
+
+    0
+}
+
+/// Propagate mark and cursive attachment offsets across the buffer (matching HarfRust `propagate_attachment_offsets`).
+priv fn propagate_one(
+    mut buf: bloodbuzz.buffer.Buffer,
+    sums_x: [i64],
+    sums_y: [i64],
+    i: u64,
+    dir: bloodbuzz.options.Direction,
+    depth: u32,
+) {
+    let chain = buf.pos[i].attach_chain
+    if chain == 0 { return }
+    let kind = buf.pos[i].attach_type
+    buf.pos[i].attach_chain = 0
+
+    let j_signed = i.to_i64() + chain.to_i64()
+    if j_signed < 0 || j_signed.to_u64() >= buf.pos.len() { return }
+    if depth == 0 { return }
+    let j = j_signed.to_u64()
+
+    if buf.pos[j].attach_chain != 0 {
+        propagate_one(mut buf, sums_x, sums_y, j, dir, depth - 1)
+    }
+
+    let parent = buf.pos[j]
+    let this = buf.pos[i]
+    let is_horiz = (dir != .Ttb && dir != .Btt)
+    let is_forward = (dir != .Rtl && dir != .Btt)
+
+    if kind == ATTACH_TYPE_MARK {
+        if is_horiz {
+            this.x_offset += parent.x_offset
+        } else {
+            this.y_offset += parent.y_offset
+        }
+
+        let start: u64 = 0
+        let end: u64 = 0
+        let sign: i64 = 1
+        if j < i {
+            if is_forward {
+                start = j
+                end = i
+                sign = -1
+            } else {
+                start = j + 1
+                end = i + 1
+                sign = 1
+            }
+        } else {
+            if is_forward {
+                start = i
+                end = j
+                sign = 1
+            } else {
+                start = i + 1
+                end = j + 1
+                sign = -1
+            }
+        }
+        this.x_offset += (sign * (sums_x[end] - sums_x[start])).to_i32()
+        this.y_offset += (sign * (sums_y[end] - sums_y[start])).to_i32()
+    } else if kind == ATTACH_TYPE_CURSIVE {
+        if is_horiz {
+            this.y_offset += parent.y_offset
+        } else {
+            this.x_offset += parent.x_offset
+        }
+    }
+    buf.pos[i] = this
+}
+
+pub fn propagate_all_attachments(mut buf: bloodbuzz.buffer.Buffer, dir: bloodbuzz.options.Direction) {
+    let n = buf.pos.len()
+    let any_attach = false
+    for i in 0..n {
+        if buf.pos[i].attach_chain != 0 { any_attach = true; break }
+    }
+    if !any_attach { return }
+
+    let sums_x: Vec<i64> = Vec.with_capacity(n + 1)
+    let sums_y: Vec<i64> = Vec.with_capacity(n + 1)
+    let sx: i64 = 0
+    let sy: i64 = 0
+    sums_x.push(0)
+    sums_y.push(0)
+    for i in 0..n {
+        sx += buf.pos[i].x_advance.to_i64()
+        sy += buf.pos[i].y_advance.to_i64()
+        sums_x.push(sx)
+        sums_y.push(sy)
+    }
+
+    let is_forward = (dir != .Rtl && dir != .Btt)
+    if is_forward {
+        for i in 0..n {
+            if buf.pos[i].attach_chain != 0 {
+                propagate_one(mut buf, sums_x.view_of(), sums_y.view_of(), i, dir, 64)
+            }
+        }
+    } else {
+        let i = n
+        while i > 0 {
+            i -= 1
+            if buf.pos[i].attach_chain != 0 {
+                propagate_one(mut buf, sums_x.view_of(), sums_y.view_of(), i, dir, 64)
+            }
+        }
+    }
+}

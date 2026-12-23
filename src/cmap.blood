@@ -1,0 +1,416 @@
+namespace bloodbuzz.cmap
+
+@derive(Copy, Eq)
+pub struct CmapSelection {
+    pub subtable_offset: u64
+    pub format: u16
+    pub is_symbol: bool
+    pub is_mac_roman: bool
+    pub uvs_offset: u64
+    pub has_uvs: bool
+    pub symbol_page: u16 = 0
+}
+
+/// Rank a (platform_id, encoding_id, format) subtable according to HarfBuzz / OpenType priority.
+/// Higher score wins; 0 means unsupported/ignored.
+priv fn subtable_rank(platform: u16, encoding: u16, format: u16) -> u32 {
+    // Only support standard formats 0, 4, 6, 10, 12, 13 for nominal mapping
+    if format != 0 && format != 4 && format != 6 && format != 10 && format != 12 && format != 13 {
+        return 0
+    }
+    // 1. Windows Unicode full repertoire (3, 10)
+    if platform == 3 && encoding == 10 { return 100 }
+    // 2. Unicode full repertoire (0, 4) or (0, 6)
+    if platform == 0 && encoding == 4 { return 95 }
+    if platform == 0 && encoding == 6 { return 90 }
+    // 3. Windows Unicode BMP (3, 1)
+    if platform == 3 && encoding == 1 { return 85 }
+    // 4. Unicode BMP (0, 3)
+    if platform == 0 && encoding == 3 { return 80 }
+    // 5. Windows Symbol (3, 0) (outranks legacy Unicode 1.0/1.1/2.0 (0, 0..2) so PUA symbol fonts work)
+    if platform == 3 && encoding == 0 { return 75 }
+    // 6. Unicode 2.0 / 1.1 / 1.0 (0, 0..2)
+    if platform == 0 && encoding <= 2 { return 70 }
+    // 7. Mac Roman (1, 0)
+    if platform == 1 && encoding == 0 { return 40 }
+    // 8. Any other supported format as fallback (e.g. aots test fonts with non-standard platform)
+    10
+}
+
+/// Select the best nominal cmap subtable and optional format 14 UVS subtable.
+pub fn select_cmap(cmap: [u8]) -> Option<CmapSelection> {
+    let .Some(num_tables) = bloodbuzz.reader.read_u16(cmap, 2) else { return .None }
+    let best_rank: u32 = 0
+    let best_off: u64 = 0
+    let best_fmt: u16 = 0
+    let best_sym: bool = false
+    let best_mac: bool = false
+    let uvs_off: u64 = 0
+    let has_uvs: bool = false
+
+    let n = num_tables.to_u64()
+    for i in 0..n {
+        let rec = 4 + i * 8
+        let .Some(platform) = bloodbuzz.reader.read_u16(cmap, rec) else { continue }
+        let .Some(encoding) = bloodbuzz.reader.read_u16(cmap, rec + 2) else { continue }
+        let .Some(off32) = bloodbuzz.reader.read_u32(cmap, rec + 4) else { continue }
+        let off = off32.to_u64()
+        let .Some(fmt) = bloodbuzz.reader.read_u16(cmap, off) else { continue }
+
+        if fmt == 14 && platform == 0 && encoding == 5 {
+            if !has_uvs {
+                uvs_off = off
+                has_uvs = true
+            }
+            continue
+        }
+
+        let rank = subtable_rank(platform, encoding, fmt)
+        if rank > best_rank {
+            best_rank = rank
+            best_off = off
+            best_fmt = fmt
+            best_sym = (platform == 3 && encoding == 0)
+            best_mac = (platform == 1 && encoding == 0)
+        }
+    }
+
+    if best_rank == 0 && !has_uvs {
+        return .None
+    }
+    .Some(CmapSelection {
+        subtable_offset: best_off,
+        format: best_fmt,
+        is_symbol: best_sym,
+        is_mac_roman: best_mac,
+        uvs_offset: uvs_off,
+        has_uvs: has_uvs,
+    })
+}
+
+/// Format 0: Byte encoding table (256 entries at offset + 6).
+priv fn lookup_format0(cmap: [u8], off: u64, cp: u32) -> Option<u32> {
+    if cp > 255 { return .None }
+    let .Some(gid) = bloodbuzz.reader.read_u8(cmap, off + 6 + cp.to_u64()) else { return .None }
+    if gid == 0 { return .None }
+    .Some(gid.to_u32())
+}
+
+/// Format 4: Segment mapping to delta values (BMP).
+priv fn lookup_format4(cmap: [u8], off: u64, cp: u32) -> Option<u32> {
+    if cp > 0xFFFF { return .None }
+    let .Some(seg_count_x2) = bloodbuzz.reader.read_u16(cmap, off + 6) else { return .None }
+    let seg_count = (seg_count_x2 / 2).to_u64()
+    if seg_count == 0 { return .None }
+
+    let end_codes_off = off + 14
+    let start_codes_off = end_codes_off + seg_count * 2 + 2
+    let id_delta_off = start_codes_off + seg_count * 2
+    let id_range_off = id_delta_off + seg_count * 2
+
+    // Binary search for first segment with end_code >= cp
+    let lo: u64 = 0
+    let hi: u64 = seg_count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let .Some(ec) = bloodbuzz.reader.read_u16(cmap, end_codes_off + mid * 2) else { return .None }
+        if ec.to_u32() < cp {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo >= seg_count { return .None }
+
+    let idx = lo
+    let .Some(end_code) = bloodbuzz.reader.read_u16(cmap, end_codes_off + idx * 2) else { return .None }
+    let .Some(start_code) = bloodbuzz.reader.read_u16(cmap, start_codes_off + idx * 2) else { return .None }
+    if cp < start_code.to_u32() || cp > end_code.to_u32() { return .None }
+
+    let .Some(id_delta) = bloodbuzz.reader.read_u16(cmap, id_delta_off + idx * 2) else { return .None }
+    let range_entry_pos = id_range_off + idx * 2
+    let .Some(id_range_offset) = bloodbuzz.reader.read_u16(cmap, range_entry_pos) else { return .None }
+
+    let gid: u32 = if id_range_offset == 0 {
+        (cp + id_delta.to_u32()) & 0xFFFF
+    } else {
+        let glyph_off = range_entry_pos + id_range_offset.to_u64() + (cp - start_code.to_u32()).to_u64() * 2
+        let .Some(raw_gid) = bloodbuzz.reader.read_u16(cmap, glyph_off) else { return .None }
+        if raw_gid == 0 {
+            0
+        } else {
+            (raw_gid.to_u32() + id_delta.to_u32()) & 0xFFFF
+        }
+    }
+    if gid == 0 { return .None }
+    .Some(gid)
+}
+
+/// Format 6: Trimmed table mapping.
+priv fn lookup_format6(cmap: [u8], off: u64, cp: u32) -> Option<u32> {
+    if cp > 0xFFFF { return .None }
+    let .Some(first_code) = bloodbuzz.reader.read_u16(cmap, off + 6) else { return .None }
+    let .Some(entry_count) = bloodbuzz.reader.read_u16(cmap, off + 8) else { return .None }
+    if cp < first_code.to_u32() { return .None }
+    let delta = cp - first_code.to_u32()
+    if delta >= entry_count.to_u32() { return .None }
+    let .Some(gid) = bloodbuzz.reader.read_u16(cmap, off + 10 + delta.to_u64() * 2) else { return .None }
+    if gid == 0 { return .None }
+    .Some(gid.to_u32())
+}
+
+/// Format 10: Trimmed array (32-bit char codes).
+priv fn lookup_format10(cmap: [u8], off: u64, cp: u32) -> Option<u32> {
+    let .Some(start_char) = bloodbuzz.reader.read_u32(cmap, off + 12) else { return .None }
+    let .Some(num_chars) = bloodbuzz.reader.read_u32(cmap, off + 16) else { return .None }
+    if cp < start_char { return .None }
+    let delta = cp - start_char
+    if delta >= num_chars { return .None }
+    let .Some(gid) = bloodbuzz.reader.read_u16(cmap, off + 20 + delta.to_u64() * 2) else { return .None }
+    if gid == 0 { return .None }
+    .Some(gid.to_u32())
+}
+
+/// Format 12: Segmented coverage (32-bit char codes).
+priv fn lookup_format12(cmap: [u8], off: u64, cp: u32) -> Option<u32> {
+    let .Some(num_groups) = bloodbuzz.reader.read_u32(cmap, off + 12) else { return .None }
+    let lo: u64 = 0
+    let hi: u64 = num_groups.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let grp = off + 16 + mid * 12
+        let .Some(end_char) = bloodbuzz.reader.read_u32(cmap, grp + 4) else { return .None }
+        if end_char < cp {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo >= num_groups.to_u64() { return .None }
+    let grp = off + 16 + lo * 12
+    let .Some(start_char) = bloodbuzz.reader.read_u32(cmap, grp) else { return .None }
+    let .Some(end_char) = bloodbuzz.reader.read_u32(cmap, grp + 4) else { return .None }
+    if cp < start_char || cp > end_char { return .None }
+    let .Some(start_gid) = bloodbuzz.reader.read_u32(cmap, grp + 8) else { return .None }
+    let gid = start_gid + (cp - start_char)
+    if gid == 0 { return .None }
+    .Some(gid)
+}
+
+/// Format 13: Many-to-one range mappings.
+priv fn lookup_format13(cmap: [u8], off: u64, cp: u32) -> Option<u32> {
+    let .Some(num_groups) = bloodbuzz.reader.read_u32(cmap, off + 12) else { return .None }
+    let lo: u64 = 0
+    let hi: u64 = num_groups.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let grp = off + 16 + mid * 12
+        let .Some(end_char) = bloodbuzz.reader.read_u32(cmap, grp + 4) else { return .None }
+        if end_char < cp {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo >= num_groups.to_u64() { return .None }
+    let grp = off + 16 + lo * 12
+    let .Some(start_char) = bloodbuzz.reader.read_u32(cmap, grp) else { return .None }
+    let .Some(end_char) = bloodbuzz.reader.read_u32(cmap, grp + 4) else { return .None }
+    if cp < start_char || cp > end_char { return .None }
+    let .Some(gid) = bloodbuzz.reader.read_u32(cmap, grp + 8) else { return .None }
+    if gid == 0 { return .None }
+    .Some(gid)
+}
+
+/// Map Unicode scalar value -> MacRoman byte (0x00..0xFF).
+priv fn unicode_to_mac_roman(cp: u32) -> Option<u32> {
+    if cp < 0x80 { return .Some(cp) }
+    match cp {
+        0x00C4 => .Some(0x80), 0x00C5 => .Some(0x81), 0x00C7 => .Some(0x82), 0x00C9 => .Some(0x83),
+        0x00D1 => .Some(0x84), 0x00D6 => .Some(0x85), 0x00DC => .Some(0x86), 0x00E1 => .Some(0x87),
+        0x00E0 => .Some(0x88), 0x00E2 => .Some(0x89), 0x00E4 => .Some(0x8A), 0x00E3 => .Some(0x8B),
+        0x00E5 => .Some(0x8C), 0x00E7 => .Some(0x8D), 0x00E9 => .Some(0x8E), 0x00E8 => .Some(0x8F),
+        0x00EA => .Some(0x90), 0x00EB => .Some(0x91), 0x00ED => .Some(0x92), 0x00EC => .Some(0x93),
+        0x00EE => .Some(0x94), 0x00EF => .Some(0x95), 0x00F1 => .Some(0x96), 0x00F3 => .Some(0x97),
+        0x00F2 => .Some(0x98), 0x00F4 => .Some(0x99), 0x00F6 => .Some(0x9A), 0x00F5 => .Some(0x9B),
+        0x00FA => .Some(0x9C), 0x00F9 => .Some(0x9D), 0x00FB => .Some(0x9E), 0x00FC => .Some(0x9F),
+        0x2020 => .Some(0xA0), 0x00B0 => .Some(0xA1), 0x00A2 => .Some(0xA2), 0x00A3 => .Some(0xA3),
+        0x00A7 => .Some(0xA4), 0x2022 => .Some(0xA5), 0x00B6 => .Some(0xA6), 0x00DF => .Some(0xA7),
+        0x00AE => .Some(0xA8), 0x00A9 => .Some(0xA9), 0x2122 => .Some(0xAA), 0x00B4 => .Some(0xAB),
+        0x00A8 => .Some(0xAC), 0x2260 => .Some(0xAD), 0x00C6 => .Some(0xAE), 0x00D8 => .Some(0xAF),
+        0x221E => .Some(0xB0), 0x00B1 => .Some(0xB1), 0x2264 => .Some(0xB2), 0x2265 => .Some(0xB3),
+        0x00A5 => .Some(0xB4), 0x00B5 => .Some(0xB5), 0x2202 => .Some(0xB6), 0x2211 => .Some(0xB7),
+        0x220F => .Some(0xB8), 0x03C0 => .Some(0xB9), 0x222B => .Some(0xBA), 0x00AA => .Some(0xBB),
+        0x00BA => .Some(0xBC), 0x03A9 => .Some(0xBD), 0x00E6 => .Some(0xBE), 0x00F8 => .Some(0xBF),
+        0x00BF => .Some(0xC0), 0x00A1 => .Some(0xC1), 0x00AC => .Some(0xC2), 0x221A => .Some(0xC3),
+        0x0192 => .Some(0xC4), 0x2248 => .Some(0xC5), 0x2206 => .Some(0xC6), 0x00AB => .Some(0xC7),
+        0x00BB => .Some(0xC8), 0x2026 => .Some(0xC9), 0x00A0 => .Some(0xCA), 0x00C0 => .Some(0xCB),
+        0x00C3 => .Some(0xCC), 0x00D5 => .Some(0xCD), 0x0152 => .Some(0xCE), 0x0153 => .Some(0xCF),
+        0x2013 => .Some(0xD0), 0x2014 => .Some(0xD1), 0x201C => .Some(0xD2), 0x201D => .Some(0xD3),
+        0x2018 => .Some(0xD4), 0x2019 => .Some(0xD5), 0x00F7 => .Some(0xD6), 0x25CA => .Some(0xD7),
+        0x00FF => .Some(0xD8), 0x0178 => .Some(0xD9), 0x2044 => .Some(0xDA), 0x20AC => .Some(0xDB),
+        0x2039 => .Some(0xDC), 0x203A => .Some(0xDD), 0xFB01 => .Some(0xDE), 0xFB02 => .Some(0xDF),
+        0x2021 => .Some(0xE0), 0x00B7 => .Some(0xE1), 0x201A => .Some(0xE2), 0x201E => .Some(0xE3),
+        0x2030 => .Some(0xE4), 0x00C2 => .Some(0xE5), 0x00CA => .Some(0xE6), 0x00C1 => .Some(0xE7),
+        0x00CB => .Some(0xE8), 0x00C8 => .Some(0xE9), 0x00CD => .Some(0xEA), 0x00CE => .Some(0xEB),
+        0x00CF => .Some(0xEC), 0x00CC => .Some(0xED), 0x00D3 => .Some(0xEE), 0x00D4 => .Some(0xEF),
+        0xF8FF => .Some(0xF0), 0x00D2 => .Some(0xF1), 0x00DA => .Some(0xF2), 0x00DB => .Some(0xF3),
+        0x00D9 => .Some(0xF4), 0x0131 => .Some(0xF5), 0x02C6 => .Some(0xF6), 0x02DC => .Some(0xF7),
+        0x00AF => .Some(0xF8), 0x02D8 => .Some(0xF9), 0x02D9 => .Some(0xFA), 0x02DA => .Some(0xFB),
+        0x00B8 => .Some(0xFC), 0x02DD => .Some(0xFD), 0x02DB => .Some(0xFE), 0x02C7 => .Some(0xFF),
+        _ => .None,
+    }
+}
+
+/// Select cmap subtable and also detect legacy Arabic PUA `OS/2` v0 symbol page (`0xB200` / `0xB300`).
+pub fn select_cmap_with_font(font_data: [u8], face_index: u32, cmap: [u8]) -> Option<CmapSelection> {
+    let .Some(sel) = select_cmap(cmap) else { return .None }
+    if sel.is_symbol {
+        if bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('O', 'S', '/', '2')) is .Some(os2) {
+            if bloodbuzz.reader.read_u16(os2, 0) is .Some(ver) {
+                if ver == 0 {
+                    if bloodbuzz.reader.read_u16(os2, 62) is .Some(fs_sel) {
+                        let page = fs_sel & 0xFF00
+                        if page == 0xB200 || page == 0xB300 {
+                            sel.symbol_page = page
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .Some(sel)
+}
+
+/// Nominal glyph lookup for a Unicode scalar value.
+pub fn map_nominal(cmap: [u8], sel: CmapSelection, cp: u32) -> Option<u32> {
+    if sel.is_mac_roman {
+        let .Some(mac_cp) = unicode_to_mac_roman(cp) else { return .None }
+        return map_nominal_raw(cmap, sel, mac_cp)
+    }
+    let direct = map_nominal_raw(cmap, sel, cp)
+    if direct is .Some(_) {
+        return direct
+    }
+    // Windows Symbol cmap (3, 0): fallback to PUA 0xF000 + cp for cp <= 0xFF
+    if sel.is_symbol && cp <= 0xFF {
+        let sym = map_nominal_raw(cmap, sel, cp + 0xF000)
+        if sym is .Some(_) { return sym }
+    }
+    // Legacy Arabic PUA symbol fonts (OS/2 v0 page 0xB200 Simplified / 0xB300 Traditional)
+    if sel.symbol_page == 0xB200 {
+        let mapped = bloodbuzz.arabic_fallback.pua_simp_map(cp)
+        if mapped != 0 { return map_nominal_raw(cmap, sel, mapped) }
+    } else if sel.symbol_page == 0xB300 {
+        let mapped = bloodbuzz.arabic_fallback.pua_trad_map(cp)
+        if mapped != 0 { return map_nominal_raw(cmap, sel, mapped) }
+    }
+    .None
+}
+
+priv fn map_nominal_raw(cmap: [u8], sel: CmapSelection, cp: u32) -> Option<u32> {
+    match sel.format {
+        0 => lookup_format0(cmap, sel.subtable_offset, cp),
+        4 => lookup_format4(cmap, sel.subtable_offset, cp),
+        6 => lookup_format6(cmap, sel.subtable_offset, cp),
+        10 => lookup_format10(cmap, sel.subtable_offset, cp),
+        12 => lookup_format12(cmap, sel.subtable_offset, cp),
+        13 => lookup_format13(cmap, sel.subtable_offset, cp),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum VariantMapping {
+    UseDefault
+    Variant(u32)
+}
+
+/// Format 14: Unicode Variation Sequences lookup.
+pub fn map_variant(cmap: [u8], sel: CmapSelection, cp: u32, vs: u32) -> Option<VariantMapping> {
+    if !sel.has_uvs { return .None }
+    let off = sel.uvs_offset
+    let .Some(num_records) = bloodbuzz.reader.read_u32(cmap, off + 6) else { return .None }
+
+    // Binary search variation selector records (11 bytes each, starting at off + 10)
+    let lo: u64 = 0
+    let hi: u64 = num_records.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let rec = off + 10 + mid * 11
+        let .Some(sel_val) = bloodbuzz.reader.read_u24(cmap, rec) else { return .None }
+        if sel_val < vs {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo >= num_records.to_u64() { return .None }
+    let rec = off + 10 + lo * 11
+    let .Some(sel_val) = bloodbuzz.reader.read_u24(cmap, rec) else { return .None }
+    if sel_val != vs { return .None }
+
+    let .Some(default_off) = bloodbuzz.reader.read_u32(cmap, rec + 3) else { return .None }
+    let .Some(non_default_off) = bloodbuzz.reader.read_u32(cmap, rec + 7) else { return .None }
+
+    // Check Default UVS table first
+    if default_off != 0 {
+        let d_base = off + default_off.to_u64()
+        if bloodbuzz.reader.read_u32(cmap, d_base) is .Some(num_ranges) {
+            let rlo: u64 = 0
+            let rhi: u64 = num_ranges.to_u64()
+            while rlo < rhi {
+                let rmid = rlo + (rhi - rlo) / 2
+                let rpos = d_base + 4 + rmid * 4
+                let .Some(start_u) = bloodbuzz.reader.read_u24(cmap, rpos) else { break }
+                let .Some(extra) = bloodbuzz.reader.read_u8(cmap, rpos + 3) else { break }
+                if start_u + extra.to_u32() < cp {
+                    rlo = rmid + 1
+                } else {
+                    rhi = rmid
+                }
+            }
+            if rlo < num_ranges.to_u64() {
+                let rpos = d_base + 4 + rlo * 4
+                if bloodbuzz.reader.read_u24(cmap, rpos) is .Some(start_u) {
+                    if bloodbuzz.reader.read_u8(cmap, rpos + 3) is .Some(extra) {
+                        if cp >= start_u && cp <= start_u + extra.to_u32() {
+                            return .Some(.UseDefault)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Check Non-Default UVS table
+    if non_default_off != 0 {
+        let nd_base = off + non_default_off.to_u64()
+        if bloodbuzz.reader.read_u32(cmap, nd_base) is .Some(num_maps) {
+            let mlo: u64 = 0
+            let mhi: u64 = num_maps.to_u64()
+            while mlo < mhi {
+                let mmid = mlo + (mhi - mlo) / 2
+                let mpos = nd_base + 4 + mmid * 5
+                let .Some(uval) = bloodbuzz.reader.read_u24(cmap, mpos) else { break }
+                if uval < cp {
+                    mlo = mmid + 1
+                } else {
+                    mhi = mmid
+                }
+            }
+            if mlo < num_maps.to_u64() {
+                let mpos = nd_base + 4 + mlo * 5
+                if bloodbuzz.reader.read_u24(cmap, mpos) is .Some(uval) {
+                    if uval == cp {
+                        if bloodbuzz.reader.read_u16(cmap, mpos + 3) is .Some(gid) {
+                            return .Some(.Variant(gid.to_u32()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    .None
+}

@@ -1,0 +1,282 @@
+namespace bloodbuzz.normalize
+
+@derive(Copy, Eq)
+pub struct NormItem {
+    pub cp: u32
+    pub cluster: u32
+    pub mcc: u8 = 0
+    pub flags: u32 = 0
+}
+
+pub const NORM_DEFAULT: u8 = 0
+pub const NORM_ARABIC: u8 = 1
+pub const NORM_HEBREW: u8 = 2
+pub const NORM_INDIC: u8 = 3
+pub const NORM_KHMER: u8 = 4
+pub const NORM_MYANMAR: u8 = 5
+pub const NORM_USE: u8 = 6
+
+priv fn decompose_for_kind(ab: u32, norm_kind: u8) -> Option<bloodbuzz.unicode.DecompPair> {
+    if norm_kind == NORM_INDIC {
+        return bloodbuzz.indic.decompose(ab)
+    }
+    if norm_kind == NORM_KHMER {
+        return bloodbuzz.khmer.decompose(ab)
+    }
+    bloodbuzz.unicode.decompose(ab)
+}
+
+/// Recursively decompose `ab` into pieces supported by `cmap` (shortest match when `shortest == true`).
+priv fn decompose_rec(
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    ab: u32,
+    cluster: u32,
+    item_flags: u32,
+    shortest: bool,
+    norm_kind: u8,
+    mut out: Vec<NormItem>,
+) -> bool {
+    let .Some(pair) = decompose_for_kind(ab, norm_kind) else { return false }
+    let a = pair.a
+    let b = pair.b
+
+    let b_ok = if b != 0 {
+        bloodbuzz.cmap.map_nominal(cmap, sel, b).is_some()
+    } else {
+        true
+    }
+    if !b_ok { return false }
+
+    if shortest && bloodbuzz.cmap.map_nominal(cmap, sel, a).is_some() {
+        out.push(NormItem { cp: a, cluster: cluster, flags: item_flags })
+        if b != 0 { out.push(NormItem { cp: b, cluster: cluster, flags: item_flags }) }
+        return true
+    }
+
+    if decompose_rec(cmap, sel, a, cluster, item_flags, shortest, norm_kind, mut out) {
+        if b != 0 { out.push(NormItem { cp: b, cluster: cluster, flags: item_flags }) }
+        return true
+    }
+
+    if bloodbuzz.cmap.map_nominal(cmap, sel, a).is_some() {
+        out.push(NormItem { cp: a, cluster: cluster, flags: item_flags })
+        if b != 0 { out.push(NormItem { cp: b, cluster: cluster, flags: item_flags }) }
+        return true
+    }
+    false
+}
+
+/// Unicode Modifier_Combining_Mark property (UAX #53 / PropList.txt).
+priv fn is_modifier_combining_mark(cp: u32) -> bool {
+    cp == 0x0654 || cp == 0x0655 || cp == 0x0658 || cp == 0x06DC ||
+    cp == 0x06E3 || cp == 0x06E7 || cp == 0x06E8 || cp == 0x08CA ||
+    cp == 0x08CB || cp == 0x08CD || cp == 0x08CE || cp == 0x08CF ||
+    cp == 0x08D3 || cp == 0x08F3 || cp == 0x10EF4 || cp == 0x10EF6 || cp == 0x10EF9
+}
+
+/// Arabic UAX #53 Modifier Combining Mark reordering (matches HarfRust `reorder_modifier_combining_marks`).
+priv fn reorder_arabic_mcm(mut out: Vec<NormItem>, start_in: u64, end: u64) {
+    let start = start_in
+    let i = start
+    let classes: [u8; 2] = [220, 230]
+    for ci in 0..2u64 {
+        let cc = classes[ci]
+        while i < end && out[i].mcc < cc {
+            i += 1
+        }
+        if i == end { break }
+        if out[i].mcc > cc { continue }
+        let j = i
+        while j < end {
+            if out[j].mcc != cc || !is_modifier_combining_mark(out[j].cp) {
+                break
+            }
+            j += 1
+        }
+        if i == j { continue }
+        // Rotate out[start..j] left by (i - start) so [i..j] moves to [start..start+(j-i)]
+        let moved: Vec<NormItem> = Vec.with_capacity(j - start)
+        for k in i..j { moved.push(out[k]) }
+        for k in start..i { moved.push(out[k]) }
+        for k in 0..moved.len() { out[start + k] = moved[k] }
+        let new_start = start + (j - i)
+        // Renumber CC to CCC22 (modified 25) or CCC26 (modified 26) so CGJ sees increasing order!
+        let new_cc: u8 = if cc == 220 { 25u8 } else { 26u8 }
+        for k in start..new_start {
+            out[k].mcc = new_cc
+        }
+        start = new_start
+        i = j
+    }
+}
+
+/// HarfBuzz-style font-aware Unicode normalization (COMPOSED_DIACRITICS mode):
+/// 1. Decompose codepoints that are missing from `cmap` (or part of a combining sequence) into cmap-supported parts.
+/// 2. Reorder combining marks by modified canonical combining class (plus Arabic UAX #53 MCM reordering).
+/// 3. Recompose `starter + mark` pairs when `cmap` supports the precomposed glyph.
+@overflow(wrap)
+pub fn normalize_codepoints(
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    items: [NormItem],
+    norm_kind: u8,
+    has_gpos_mark: bool,
+) -> Vec<NormItem> {
+    let n = items.len()
+    let out: Vec<NormItem> = Vec.with_capacity(n)
+    let is_arabic = (norm_kind == NORM_ARABIC)
+    let is_hebrew = (norm_kind == NORM_HEBREW)
+    let no_short_circuit = (norm_kind >= NORM_INDIC)
+
+    // Fast path: pure ASCII never decomposes, has ccc == 0, and never composes!
+    let all_ascii = true
+    for ai in 0..n {
+        if items[ai].cp >= 0x80 {
+            all_ascii = false
+            break
+        }
+    }
+    if all_ascii {
+        for ai in 0..n { out.push(items[ai]) }
+        return out
+    }
+
+    // Pass 1: Decompose unmapped chars & multi-char clusters
+    let i: u64 = 0
+    while i < n {
+        let cur = items[i]
+        // ASCII never decomposes in any normalization mode!
+        if cur.cp < 0x80 {
+            out.push(cur)
+            i += 1
+            continue
+        }
+        // If `cur.cp` has no canonical/script decomposition at all, skip `cmap` lookup & `decompose_rec` completely!
+        if decompose_for_kind(cur.cp, norm_kind).is_none() {
+            out.push(cur)
+            i += 1
+            continue
+        }
+        let has_following_mark = (i + 1 < n) && items[i + 1].cp >= 0x0300 && (bloodbuzz.unicode.modified_combining_class(items[i + 1].cp) != 0)
+        let mapped = bloodbuzz.cmap.map_nominal(cmap, sel, cur.cp).is_some()
+
+        // Fast path: single mapped character with no following combining mark (only when short-circuit allowed)
+        if !no_short_circuit && mapped && !has_following_mark {
+            out.push(cur)
+            i += 1
+            continue
+        }
+
+        // Shortest decompose if unmapped (and not no_short_circuit); full decompose otherwise
+        let shortest = !no_short_circuit && !has_following_mark
+        if !decompose_rec(cmap, sel, cur.cp, cur.cluster, cur.flags, shortest, norm_kind, mut out) {
+            out.push(cur)
+        }
+        i += 1
+    }
+
+    // Initialize mcc on all decomposed items
+    let m = out.len()
+    let any_mark = false
+    for qi in 0..m {
+        let cp_q = out[qi].cp
+        let c = if cp_q < 0x0300 { 0u8 } else { bloodbuzz.unicode.modified_combining_class(cp_q) }
+        out[qi].mcc = c
+        if c != 0 { any_mark = true }
+    }
+    if !any_mark && !no_short_circuit && !is_hebrew {
+        return out
+    }
+
+    // Pass 2: Canonical mark reordering (stable insertion sort on runs of modified_ccc != 0)
+    let p: u64 = 0
+    while p < m {
+        if out[p].mcc == 0 {
+            p += 1
+            continue
+        }
+        let end = p + 1
+        while end < m && out[end].mcc != 0 {
+            end += 1
+        }
+        if end - p > 1 {
+            // Stable insertion sort by modified_combining_class (merging clusters when marks swap!)
+            let k = p + 1
+            while k < end {
+                let item = out[k]
+                let item_ccc = item.mcc
+                let j = k
+                while j > p && out[j - 1].mcc > item_ccc {
+                    out[j] = out[j - 1]
+                    j -= 1
+                }
+                if j < k {
+                    out[j] = item
+                    // Merge clusters across [j..=k] (matching HarfBuzz `merge_clusters` on swap)
+                    let min_cl = out[j].cluster
+                    for c_i in (j + 1)..=k {
+                        if out[c_i].cluster < min_cl { min_cl = out[c_i].cluster }
+                    }
+                    for c_i in j..=k {
+                        out[c_i].cluster = min_cl
+                    }
+                }
+                k += 1
+            }
+        }
+        if is_arabic {
+            reorder_arabic_mcm(mut out, p, end)
+        } else if is_hebrew && end - p > 1 {
+            bloodbuzz.hebrew.reorder_marks(mut out, p, end)
+        }
+        p = end
+    }
+
+    // Pass 3: Recompose starter + mark pairs when supported by cmap
+    let res: Vec<NormItem> = Vec.with_capacity(out.len())
+    let has_starter = false
+    let starter_idx: u64 = 0
+    let last_ccc: u8 = 0
+
+    for idx in 0..out.len() {
+        let cur = out[idx]
+        let ccc = cur.mcc
+
+        if has_starter && (last_ccc == 0 || last_ccc < ccc) && ccc != 0 {
+            let starter_cp = res[starter_idx].cp
+            let comp_opt = if is_hebrew {
+                bloodbuzz.hebrew.compose(starter_cp, cur.cp, has_gpos_mark)
+            } else if norm_kind == NORM_INDIC {
+                bloodbuzz.indic.compose(starter_cp, cur.cp)
+            } else if norm_kind == NORM_KHMER {
+                bloodbuzz.khmer.compose(starter_cp, cur.cp)
+            } else if norm_kind == NORM_USE {
+                bloodbuzz.use_shaper.compose(starter_cp, cur.cp)
+            } else {
+                bloodbuzz.unicode.compose(starter_cp, cur.cp)
+            }
+            if comp_opt is .Some(composed) {
+                if bloodbuzz.cmap.map_nominal(cmap, sel, composed).is_some() {
+                    res[starter_idx].cp = composed
+                    res[starter_idx].mcc = bloodbuzz.unicode.modified_combining_class(composed)
+                    if cur.cluster < res[starter_idx].cluster {
+                        res[starter_idx].cluster = cur.cluster
+                    }
+                    continue
+                }
+            }
+        }
+
+        if ccc == 0 {
+            starter_idx = res.len()
+            has_starter = true
+            last_ccc = 0
+        } else {
+            last_ccc = ccc
+        }
+        res.push(cur)
+    }
+
+    res
+}

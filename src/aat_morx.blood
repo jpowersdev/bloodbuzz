@@ -1,0 +1,1388 @@
+namespace bloodbuzz.aat_morx
+
+// ============================================================================
+// AAT Feature Mappings (exact match with HarfBuzz / HarfRust `aat/layout.rs`)
+// ============================================================================
+
+@derive(Copy, Eq)
+priv struct FeatureMapping {
+    pub ot_tag: u32
+    pub aat_type: u16
+    pub enable_sel: u16
+    pub disable_sel: u16
+}
+
+priv fn find_feature_mapping(tag: u32) -> Option<FeatureMapping> {
+    let t = tag
+    if t == bloodbuzz.reader.tag('a', 'f', 'r', 'c') { return .Some(FeatureMapping { ot_tag: t, aat_type: 11, enable_sel: 1, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('c', '2', 'p', 'c') { return .Some(FeatureMapping { ot_tag: t, aat_type: 38, enable_sel: 2, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('c', '2', 's', 'c') { return .Some(FeatureMapping { ot_tag: t, aat_type: 38, enable_sel: 1, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('c', 'a', 'l', 't') { return .Some(FeatureMapping { ot_tag: t, aat_type: 36, enable_sel: 0, disable_sel: 1 }) }
+    if t == bloodbuzz.reader.tag('c', 'a', 's', 'e') { return .Some(FeatureMapping { ot_tag: t, aat_type: 33, enable_sel: 0, disable_sel: 1 }) }
+    if t == bloodbuzz.reader.tag('c', 'l', 'i', 'g') { return .Some(FeatureMapping { ot_tag: t, aat_type: 1, enable_sel: 18, disable_sel: 19 }) }
+    if t == bloodbuzz.reader.tag('c', 'p', 's', 'p') { return .Some(FeatureMapping { ot_tag: t, aat_type: 33, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('c', 's', 'w', 'h') { return .Some(FeatureMapping { ot_tag: t, aat_type: 36, enable_sel: 4, disable_sel: 5 }) }
+    if t == bloodbuzz.reader.tag('d', 'l', 'i', 'g') { return .Some(FeatureMapping { ot_tag: t, aat_type: 1, enable_sel: 4, disable_sel: 5 }) }
+    if t == bloodbuzz.reader.tag('e', 'x', 'p', 't') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 10, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('f', 'r', 'a', 'c') { return .Some(FeatureMapping { ot_tag: t, aat_type: 11, enable_sel: 2, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('f', 'w', 'i', 'd') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 1, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('h', 'a', 'l', 't') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 6, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('h', 'i', 's', 't') { return .Some(FeatureMapping { ot_tag: t, aat_type: 40, enable_sel: 0, disable_sel: 1 }) }
+    if t == bloodbuzz.reader.tag('h', 'k', 'n', 'a') { return .Some(FeatureMapping { ot_tag: t, aat_type: 34, enable_sel: 0, disable_sel: 1 }) }
+    if t == bloodbuzz.reader.tag('h', 'l', 'i', 'g') { return .Some(FeatureMapping { ot_tag: t, aat_type: 1, enable_sel: 20, disable_sel: 21 }) }
+    if t == bloodbuzz.reader.tag('h', 'n', 'g', 'l') { return .Some(FeatureMapping { ot_tag: t, aat_type: 23, enable_sel: 1, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('h', 'o', 'j', 'o') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 12, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('h', 'w', 'i', 'd') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 2, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('i', 't', 'a', 'l') { return .Some(FeatureMapping { ot_tag: t, aat_type: 32, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('j', 'p', '0', '4') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 11, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('j', 'p', '7', '8') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 2, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('j', 'p', '8', '3') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 3, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('j', 'p', '9', '0') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 4, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('l', 'i', 'g', 'a') { return .Some(FeatureMapping { ot_tag: t, aat_type: 1, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('l', 'n', 'u', 'm') { return .Some(FeatureMapping { ot_tag: t, aat_type: 21, enable_sel: 1, disable_sel: 2 }) }
+    if t == bloodbuzz.reader.tag('m', 'g', 'r', 'k') { return .Some(FeatureMapping { ot_tag: t, aat_type: 15, enable_sel: 10, disable_sel: 11 }) }
+    if t == bloodbuzz.reader.tag('n', 'l', 'c', 'k') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 13, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('o', 'n', 'u', 'm') { return .Some(FeatureMapping { ot_tag: t, aat_type: 21, enable_sel: 0, disable_sel: 2 }) }
+    if t == bloodbuzz.reader.tag('o', 'r', 'd', 'n') { return .Some(FeatureMapping { ot_tag: t, aat_type: 10, enable_sel: 3, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('p', 'a', 'l', 't') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 5, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('p', 'c', 'a', 'p') { return .Some(FeatureMapping { ot_tag: t, aat_type: 37, enable_sel: 2, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('p', 'k', 'n', 'a') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 0, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('p', 'n', 'u', 'm') { return .Some(FeatureMapping { ot_tag: t, aat_type: 6, enable_sel: 1, disable_sel: 4 }) }
+    if t == bloodbuzz.reader.tag('p', 'w', 'i', 'd') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 0, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('q', 'w', 'i', 'd') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 4, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('r', 'l', 'i', 'g') { return .Some(FeatureMapping { ot_tag: t, aat_type: 1, enable_sel: 0, disable_sel: 1 }) }
+    if t == bloodbuzz.reader.tag('r', 'u', 'b', 'y') { return .Some(FeatureMapping { ot_tag: t, aat_type: 28, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('s', 'i', 'n', 'f') { return .Some(FeatureMapping { ot_tag: t, aat_type: 10, enable_sel: 4, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('s', 'm', 'c', 'p') { return .Some(FeatureMapping { ot_tag: t, aat_type: 37, enable_sel: 1, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('s', 'm', 'p', 'l') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 1, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '1') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '2') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 4, disable_sel: 5 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '3') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 6, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '4') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 8, disable_sel: 9 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '5') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 10, disable_sel: 11 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '6') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 12, disable_sel: 13 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '7') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 14, disable_sel: 15 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '8') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 16, disable_sel: 17 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '0', '9') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 18, disable_sel: 19 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '0') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 20, disable_sel: 21 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '1') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 22, disable_sel: 23 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '2') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 24, disable_sel: 25 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '3') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 26, disable_sel: 27 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '4') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 28, disable_sel: 29 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '5') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 30, disable_sel: 31 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '6') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 32, disable_sel: 33 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '7') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 34, disable_sel: 35 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '8') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 36, disable_sel: 37 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '1', '9') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 38, disable_sel: 39 }) }
+    if t == bloodbuzz.reader.tag('s', 's', '2', '0') { return .Some(FeatureMapping { ot_tag: t, aat_type: 35, enable_sel: 40, disable_sel: 41 }) }
+    if t == bloodbuzz.reader.tag('s', 'u', 'b', 's') { return .Some(FeatureMapping { ot_tag: t, aat_type: 10, enable_sel: 2, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('s', 'u', 'p', 's') { return .Some(FeatureMapping { ot_tag: t, aat_type: 10, enable_sel: 1, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('s', 'w', 's', 'h') { return .Some(FeatureMapping { ot_tag: t, aat_type: 36, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('t', 'i', 't', 'l') { return .Some(FeatureMapping { ot_tag: t, aat_type: 19, enable_sel: 4, disable_sel: 0 }) }
+    if t == bloodbuzz.reader.tag('t', 'n', 'a', 'm') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 14, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('t', 'n', 'u', 'm') { return .Some(FeatureMapping { ot_tag: t, aat_type: 6, enable_sel: 0, disable_sel: 4 }) }
+    if t == bloodbuzz.reader.tag('t', 'r', 'a', 'd') { return .Some(FeatureMapping { ot_tag: t, aat_type: 20, enable_sel: 0, disable_sel: 16 }) }
+    if t == bloodbuzz.reader.tag('t', 'w', 'i', 'd') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 3, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('u', 'n', 'i', 'c') { return .Some(FeatureMapping { ot_tag: t, aat_type: 3, enable_sel: 14, disable_sel: 15 }) }
+    if t == bloodbuzz.reader.tag('v', 'a', 'l', 't') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 5, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('v', 'e', 'r', 't') { return .Some(FeatureMapping { ot_tag: t, aat_type: 4, enable_sel: 0, disable_sel: 1 }) }
+    if t == bloodbuzz.reader.tag('v', 'h', 'a', 'l') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 6, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('v', 'k', 'n', 'a') { return .Some(FeatureMapping { ot_tag: t, aat_type: 34, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('v', 'p', 'a', 'l') { return .Some(FeatureMapping { ot_tag: t, aat_type: 22, enable_sel: 5, disable_sel: 7 }) }
+    if t == bloodbuzz.reader.tag('v', 'r', 't', '2') { return .Some(FeatureMapping { ot_tag: t, aat_type: 4, enable_sel: 0, disable_sel: 1 }) }
+    if t == bloodbuzz.reader.tag('v', 'r', 't', 'r') { return .Some(FeatureMapping { ot_tag: t, aat_type: 4, enable_sel: 2, disable_sel: 3 }) }
+    if t == bloodbuzz.reader.tag('z', 'e', 'r', 'o') { return .Some(FeatureMapping { ot_tag: t, aat_type: 14, enable_sel: 4, disable_sel: 5 }) }
+    .None
+}
+
+// ============================================================================
+// `feat` table & AAT feature range map (exact port of `aat/map.rs`)
+// ============================================================================
+
+@derive(Copy, Eq)
+priv struct FeatEntry {
+    pub n_settings: u16
+    pub is_exclusive: bool
+}
+
+priv fn feat_find(feat: [u8], feature_type: u16) -> Option<FeatEntry> {
+    if feat.len() < 12 { return .None }
+    let .Some(count) = bloodbuzz.reader.read_u16(feat, 4) else { return .None }
+    let lo: u64 = 0
+    let hi: u64 = count.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let off = 12 + mid * 12
+        let .Some(f) = bloodbuzz.reader.read_u16(feat, off) else { return .None }
+        if f < feature_type {
+            lo = mid + 1
+        } else if f > feature_type {
+            hi = mid
+        } else {
+            let .Some(ns) = bloodbuzz.reader.read_u16(feat, off + 2) else { return .None }
+            let .Some(flags) = bloodbuzz.reader.read_u16(feat, off + 8) else { return .None }
+            return .Some(FeatEntry { n_settings: ns, is_exclusive: (flags & 0x8000) != 0 })
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+priv struct AatFeatReq {
+    pub kind: u16
+    pub setting: u16
+    pub is_exclusive: bool
+    pub seq: u64
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Copy, Eq)
+priv struct AatEvent {
+    pub index: u64
+    pub is_start: bool
+    pub seq: u64
+    pub feat_idx: u64
+}
+
+@derive(Copy, Eq)
+priv struct RangeFlags {
+    pub flags: u32
+    pub cluster_first: u32
+    pub cluster_last: u32
+}
+
+priv fn event_less(a: AatEvent, b: AatEvent) -> bool {
+    if a.index != b.index { return a.index < b.index }
+    if a.is_start != b.is_start { return !a.is_start && b.is_start }
+    a.seq < b.seq
+}
+
+priv fn feat_info_less(a: AatFeatReq, b: AatFeatReq) -> bool {
+    if a.kind != b.kind { return a.kind < b.kind }
+    if !a.is_exclusive && (a.setting & 0xFFFEu16) != (b.setting & 0xFFFEu16) {
+        return a.setting < b.setting
+    }
+    // Higher seq wins (comes first)
+    a.seq > b.seq
+}
+
+priv fn collect_aat_features(feat_opt: Option<[u8]>, cfg: bloodbuzz.options.ShapeConfig) -> Vec<AatFeatReq> {
+    let out: Vec<AatFeatReq> = []
+    let .Some(feat) = feat_opt else { return out }
+    for i in 0..cfg.features.len() {
+        let uf = cfg.features[i]
+        if uf.tag == bloodbuzz.reader.tag('a', 'a', 'l', 't') {
+            if feat_find(feat, 17) is .Some(fe) {
+                if fe.n_settings != 0 && uf.value <= 0xFFFF {
+                    out.push(AatFeatReq {
+                        kind: 17,
+                        setting: uf.value.to_u16(),
+                        is_exclusive: true,
+                        seq: out.len(),
+                        start: uf.start,
+                        end: uf.end,
+                    })
+                }
+            }
+            continue
+        }
+        let .Some(m) = find_feature_mapping(uf.tag) else { continue }
+        let fe_opt = feat_find(feat, m.aat_type)
+        let ok = if fe_opt is .Some(fe) { fe.n_settings != 0 } else { false }
+        if !ok && m.aat_type == 37 && m.enable_sel == 1 {
+            // Deprecated small-caps fallback (FEATURE_TYPE_LETTER_CASE = 3)
+            fe_opt = feat_find(feat, 3)
+        }
+        if fe_opt is .Some(fe) {
+            if fe.n_settings != 0 {
+                let setting = if uf.value != 0 { m.enable_sel } else { m.disable_sel }
+                out.push(AatFeatReq {
+                    kind: m.aat_type,
+                    setting: setting,
+                    is_exclusive: fe.is_exclusive,
+                    seq: out.len(),
+                    start: uf.start,
+                    end: uf.end,
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn has_active_feat(active: [AatFeatReq], kind: u16, setting: u16) -> bool {
+    for i in 0..active.len() {
+        if active[i].kind == kind && active[i].setting == setting {
+            return true
+        }
+    }
+    false
+}
+
+/// Compile per-cluster range flags for a single morx/mort chain.
+priv fn compile_chain_flags(
+    table: [u8],
+    default_flags: u32,
+    feat_off: u64,
+    n_feat: u64,
+    ltag_opt: Option<[u8]>,
+    raw_lang: str,
+    reqs: [AatFeatReq],
+) -> Vec<RangeFlags> {
+    let events: Vec<AatEvent> = []
+    for i in 0..reqs.len() {
+        if reqs[i].start == reqs[i].end { continue }
+        events.push(AatEvent { index: reqs[i].start.to_u64(), is_start: true, seq: events.len(), feat_idx: i })
+        events.push(AatEvent { index: reqs[i].end.to_u64(), is_start: false, seq: events.len(), feat_idx: i })
+    }
+    // Insertion sort events
+    for i in 1..events.len() {
+        let key = events[i]
+        let j = i
+        while j > 0 && event_less(key, events[j - 1]) {
+            events[j] = events[j - 1]
+            j -= 1
+        }
+        events[j] = key
+    }
+    // Sentinel flush event at u32::MAX
+    events.push(AatEvent { index: std.u32.MAX.to_u64(), is_start: false, seq: events.len(), feat_idx: 0 })
+
+    let result: Vec<RangeFlags> = []
+    let active: Vec<AatFeatReq> = []
+    let last_index: u64 = 0
+
+    for ei in 0..events.len() {
+        let ev = events[ei]
+        if ev.index != last_index {
+            // Snapshot & deduplicate active features
+            let cur: Vec<AatFeatReq> = []
+            for k in 0..active.len() { cur.push(active[k]) }
+            if cur.len() > 1 {
+                for a in 1..cur.len() {
+                    let key = cur[a]
+                    let b = a
+                    while b > 0 && feat_info_less(key, cur[b - 1]) {
+                        cur[b] = cur[b - 1]
+                        b -= 1
+                    }
+                    cur[b] = key
+                }
+                let dedup: Vec<AatFeatReq> = [cur[0]]
+                for a in 1..cur.len() {
+                    let prev = dedup[dedup.len() - 1]
+                    let non_excl = !cur[a].is_exclusive && ((cur[a].setting & 0xFFFEu16) != (prev.setting & 0xFFFEu16))
+                    if cur[a].kind != prev.kind || non_excl {
+                        dedup.push(cur[a])
+                    }
+                }
+                cur = move dedup
+            }
+
+            let flags = default_flags
+            for fi in 0..n_feat {
+                let off = feat_off + fi * 12
+                let .Some(ftype) = bloodbuzz.reader.read_u16(table, off) else { break }
+                let .Some(fset) = bloodbuzz.reader.read_u16(table, off + 2) else { break }
+                let .Some(en) = bloodbuzz.reader.read_u32(table, off + 4) else { break }
+                let .Some(dis) = bloodbuzz.reader.read_u32(table, off + 8) else { break }
+
+                if has_active_feat(cur.view_of(), ftype, fset) {
+                    flags = (flags & dis) | en
+                } else if ftype == 3 && fset == 3 {
+                    // Deprecated small-caps (LETTER_CASE / SMALL_CAPS -> LOWER_CASE / LOWER_CASE_SMALL_CAPS)
+                    if has_active_feat(cur.view_of(), 37, 1) {
+                        flags = (flags & dis) | en
+                    }
+                } else if ftype == 39 && fset != 0 {
+                    // FEATURE_TYPE_LANGUAGE_TAG_TYPE
+                    if ltag_opt is .Some(ltag) {
+                        if bloodbuzz.aat_common.ltag_matches(ltag, fset - 1, raw_lang) {
+                            flags = (flags & dis) | en
+                        }
+                    }
+                }
+            }
+
+            let cfirst = last_index.to_u32()
+            let clast = (ev.index - 1).to_u32()
+            if !result.is_empty() && result[result.len() - 1].flags == flags {
+                result[result.len() - 1].cluster_last = clast
+            } else {
+                result.push(RangeFlags { flags: flags, cluster_first: cfirst, cluster_last: clast })
+            }
+
+            last_index = ev.index
+            let kept: Vec<AatFeatReq> = []
+            for k in 0..active.len() {
+                if active[k].end.to_u64() != last_index {
+                    kept.push(active[k])
+                }
+            }
+            active = move kept
+        }
+        if ev.is_start {
+            active.push(reqs[ev.feat_idx])
+        }
+    }
+
+    if !result.is_empty() {
+        result[result.len() - 1].cluster_last = std.u32.MAX
+    }
+    result
+}
+
+priv fn flags_for_cluster(ranges: [RangeFlags], cluster: u32) -> u32 {
+    if ranges.len() == 1 { return ranges[0].flags }
+    let lo: u64 = 0
+    let hi: u64 = ranges.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if ranges[mid].cluster_last < cluster {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo < ranges.len() { ranges[lo].flags } else { 0 }
+}
+
+// ============================================================================
+// Gap-Buffer `OutBuf` (exact O(1) isomorphism of HarfBuzz Buffer input/output)
+// ============================================================================
+
+priv struct OutBuf {
+    pub left: Vec<bloodbuzz.buffer.GlyphInfo>
+    pub right_rev: Vec<bloodbuzz.buffer.GlyphInfo>
+    pub has_deleted: bool
+    pub cluster_level: u32
+}
+
+priv fn outbuf_new(infos: Vec<bloodbuzz.buffer.GlyphInfo>, cluster_level: u32) -> OutBuf {
+    let n = infos.len()
+    let rr: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(n)
+    let i = n
+    while i > 0 {
+        i -= 1
+        rr.push(infos[i])
+    }
+    OutBuf {
+        left: Vec.with_capacity(n),
+        right_rev: move rr,
+        has_deleted: false,
+        cluster_level: cluster_level,
+    }
+}
+
+priv fn outbuf_at_end(ob: OutBuf) -> bool {
+    ob.right_rev.is_empty()
+}
+
+priv fn outbuf_cur(ob: OutBuf) -> bloodbuzz.buffer.GlyphInfo {
+    ob.right_rev[ob.right_rev.len() - 1]
+}
+
+priv fn outbuf_next_glyph(mut ob: OutBuf) {
+    if (try ob.right_rev.pop()).ok() is .Some(g) {
+        ob.left.push(g)
+    }
+}
+
+priv fn outbuf_copy_glyph(mut ob: OutBuf) {
+    if !ob.right_rev.is_empty() {
+        ob.left.push(ob.right_rev[ob.right_rev.len() - 1])
+    }
+}
+
+priv fn outbuf_skip_glyph(mut ob: OutBuf) {
+    let _ = (try ob.right_rev.pop()).ok()
+}
+
+priv fn outbuf_output_glyph(mut ob: OutBuf, gid: u32) {
+    if ob.right_rev.is_empty() && ob.left.is_empty() { return }
+    let info = if !ob.right_rev.is_empty() {
+        ob.right_rev[ob.right_rev.len() - 1]
+    } else {
+        ob.left[ob.left.len() - 1]
+    }
+    info.glyph_id = gid
+    if gid == bloodbuzz.aat_common.DELETED_GLYPH {
+        info.is_aat_deleted = true
+        ob.has_deleted = true
+    } else {
+        info.is_aat_deleted = false
+    }
+    ob.left.push(info)
+}
+
+priv fn outbuf_replace_glyph(mut ob: OutBuf, gid: u32) {
+    if (try ob.right_rev.pop()).ok() is .Some(info_in) {
+        let info = info_in
+        info.glyph_id = gid
+        if gid == bloodbuzz.aat_common.DELETED_GLYPH {
+            info.is_aat_deleted = true
+            ob.has_deleted = true
+        } else {
+            info.is_aat_deleted = false
+        }
+        ob.left.push(info)
+    }
+}
+
+priv fn outbuf_move_to(mut ob: OutBuf, target: u64) -> bool {
+    let total = ob.left.len() + ob.right_rev.len()
+    if target > total { return false }
+    while ob.left.len() < target {
+        if (try ob.right_rev.pop()).ok() is .Some(g) {
+            ob.left.push(g)
+        } else {
+            return false
+        }
+    }
+    while ob.left.len() > target {
+        if (try ob.left.pop()).ok() is .Some(g) {
+            ob.right_rev.push(g)
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+priv fn outbuf_merge_out_clusters(mut ob: OutBuf, start_in: u64, end_in: u64) {
+    if ob.cluster_level == 2 { return }
+    if end_in <= start_in + 1 || end_in > ob.left.len() { return }
+    let start = start_in
+    let end = end_in
+    let min_cl = ob.left[start].cluster
+    for i in (start + 1)..end {
+        if ob.left[i].cluster < min_cl { min_cl = ob.left[i].cluster }
+    }
+    if min_cl != ob.left[start].cluster {
+        let sc = ob.left[start].cluster
+        while start > 0 && ob.left[start - 1].cluster == sc {
+            start -= 1
+        }
+    }
+    if min_cl != ob.left[end - 1].cluster {
+        let ec = ob.left[end - 1].cluster
+        while end < ob.left.len() && ob.left[end].cluster == ec {
+            end += 1
+        }
+        if end == ob.left.len() {
+            // Continue into remaining input (top of right_rev down)
+            let k = ob.right_rev.len()
+            while k > 0 && ob.right_rev[k - 1].cluster == ec {
+                k -= 1
+                ob.right_rev[k].cluster = min_cl
+            }
+        }
+    }
+    for i in start..end {
+        ob.left[i].cluster = min_cl
+    }
+}
+
+priv fn outbuf_sync(move ob: OutBuf, mut buf: bloodbuzz.buffer.Buffer) {
+    let b = move ob
+    while (try b.right_rev.pop()).ok() is .Some(g) {
+        b.left.push(g)
+    }
+    if b.has_deleted { buf.has_aat_deleted = true }
+    buf.infos = move b.left
+}
+
+// ============================================================================
+// Subtable Drivers (Formats 0, 1, 2, 4, 5 for both `morx` and `mort`)
+// ============================================================================
+
+priv fn rearrangement_map(verb: u16) -> u8 {
+    match verb & 0x0F {
+        0 => 0x00,
+        1 => 0x10,
+        2 => 0x01,
+        3 => 0x11,
+        4 => 0x20,
+        5 => 0x30,
+        6 => 0x02,
+        7 => 0x03,
+        8 => 0x12,
+        9 => 0x13,
+        10 => 0x21,
+        11 => 0x31,
+        12 => 0x22,
+        13 => 0x32,
+        14 => 0x23,
+        15 => 0x33,
+        _ => 0x00,
+    }
+}
+
+priv fn apply_rearrangement(
+    data: [u8],
+    sub_base: u64,
+    sub_end: u64,
+    is_mort: bool,
+    ranges: [RangeFlags],
+    sub_flags: u32,
+    cluster_level: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let ext_opt: Option<bloodbuzz.aat_common.ExtStateTable> = if !is_mort {
+        bloodbuzz.aat_common.parse_ext_state_table(data, sub_base, sub_end)
+    } else { .None }
+    let leg_opt: Option<bloodbuzz.aat_common.LegacyStateTable> = if is_mort {
+        bloodbuzz.aat_common.parse_legacy_state_table(data, sub_base, sub_end)
+    } else { .None }
+    if ext_opt.is_none() && leg_opt.is_none() { return }
+
+    let state: i32 = bloodbuzz.aat_common.START_OF_TEXT
+    let start: u64 = 0
+    let end: u64 = 0
+    let idx: u64 = 0
+    let max_ops: i32 = 65536
+    let multi_range = ranges.len() > 1
+
+    while max_ops > 0 {
+        let len = buf.infos.len()
+        if multi_range {
+            let rf = if idx < len {
+                flags_for_cluster(ranges, buf.infos[idx].cluster)
+            } else if len > 0 {
+                flags_for_cluster(ranges, buf.infos[len - 1].cluster)
+            } else { 0 }
+            if (rf & sub_flags) == 0 {
+                if idx >= len { break }
+                state = bloodbuzz.aat_common.START_OF_TEXT
+                idx += 1
+                continue
+            }
+        }
+
+        let cls: u16 = if idx < len {
+            let gid = buf.infos[idx].glyph_id
+            if ext_opt is .Some(st) { bloodbuzz.aat_common.ext_class(data, st, gid) }
+            else if leg_opt is .Some(st) { bloodbuzz.aat_common.legacy_class(data, st, gid) }
+            else { bloodbuzz.aat_common.CLASS_OUT_OF_BOUNDS }
+        } else {
+            bloodbuzz.aat_common.CLASS_END_OF_TEXT
+        }
+
+        let entry_opt: Option<bloodbuzz.aat_common.StateEntry> = if ext_opt is .Some(st) {
+            bloodbuzz.aat_common.ext_entry(data, st, state, cls, 0)
+        } else if leg_opt is .Some(st) {
+            bloodbuzz.aat_common.legacy_entry(data, st, state, cls, 0)
+        } else { .None }
+        let .Some(entry) = entry_opt else { break }
+
+        let flags = entry.flags
+        if (flags & 0x8000) != 0 { start = idx }
+        if (flags & 0x2000) != 0 {
+            let e = idx + 1
+            end = if e < len { e } else { len }
+        }
+        if (flags & 0x000F) != 0 && start < end {
+            let m = rearrangement_map(flags & 0x000F)
+            let hi_n = m >> 4
+            let lo_n = m & 0x0F
+            let l: u64 = if hi_n < 2 { hi_n.to_u64() } else { 2 }
+            let r: u64 = if lo_n < 2 { lo_n.to_u64() } else { 2 }
+            let rev_l = (hi_n == 3)
+            let rev_r = (lo_n == 3)
+            let span = end - start
+            if span >= l + r && span <= 64 {
+                if cluster_level != 2 {
+                    let cur_end = if idx + 1 < len { idx + 1 } else { len }
+                    bloodbuzz.buffer.merge_clusters(mut buf, start, cur_end)
+                    bloodbuzz.buffer.merge_clusters(mut buf, start, end)
+                }
+                bloodbuzz.buffer.rotate_left(mut buf, start, end, l)
+                bloodbuzz.buffer.rotate_right(mut buf, start, end - l, r)
+                if rev_l { bloodbuzz.buffer.reverse_range(mut buf, end - 2, end) }
+                if rev_r { bloodbuzz.buffer.reverse_range(mut buf, start, start + 2) }
+            }
+        }
+
+        state = entry.new_state
+        if idx >= len { break }
+        if (flags & 0x4000) == 0 {
+            idx += 1
+        } else {
+            max_ops -= 1
+        }
+    }
+}
+
+priv fn apply_contextual(
+    data: [u8],
+    sub_base: u64,
+    sub_end: u64,
+    is_mort: bool,
+    ranges: [RangeFlags],
+    sub_flags: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let ext_opt: Option<bloodbuzz.aat_common.ExtStateTable> = if !is_mort {
+        bloodbuzz.aat_common.parse_ext_state_table(data, sub_base, sub_end)
+    } else { .None }
+    let leg_opt: Option<bloodbuzz.aat_common.LegacyStateTable> = if is_mort {
+        bloodbuzz.aat_common.parse_legacy_state_table(data, sub_base, sub_end)
+    } else { .None }
+    if ext_opt.is_none() && leg_opt.is_none() { return }
+
+    let subst_table_abs: u64 = if !is_mort {
+        let .Some(off32) = bloodbuzz.reader.read_u32(data, sub_base + 16) else { return }
+        sub_base + off32.to_u64()
+    } else {
+        sub_base
+    }
+    if subst_table_abs > sub_end { return }
+
+    let state: i32 = bloodbuzz.aat_common.START_OF_TEXT
+    let mark_set = false
+    let mark: u64 = 0
+    let idx: u64 = 0
+    let max_ops: i32 = 65536
+    let multi_range = ranges.len() > 1
+
+    while max_ops > 0 {
+        let len = buf.infos.len()
+        if multi_range {
+            let rf = if idx < len {
+                flags_for_cluster(ranges, buf.infos[idx].cluster)
+            } else if len > 0 {
+                flags_for_cluster(ranges, buf.infos[len - 1].cluster)
+            } else { 0 }
+            if (rf & sub_flags) == 0 {
+                if idx >= len { break }
+                state = bloodbuzz.aat_common.START_OF_TEXT
+                idx += 1
+                continue
+            }
+        }
+
+        let cls: u16 = if idx < len {
+            let gid = buf.infos[idx].glyph_id
+            if ext_opt is .Some(st) { bloodbuzz.aat_common.ext_class(data, st, gid) }
+            else if leg_opt is .Some(st) { bloodbuzz.aat_common.legacy_class(data, st, gid) }
+            else { bloodbuzz.aat_common.CLASS_OUT_OF_BOUNDS }
+        } else {
+            bloodbuzz.aat_common.CLASS_END_OF_TEXT
+        }
+
+        let entry_opt: Option<bloodbuzz.aat_common.StateEntry> = if ext_opt is .Some(st) {
+            bloodbuzz.aat_common.ext_entry(data, st, state, cls, 4)
+        } else if leg_opt is .Some(st) {
+            bloodbuzz.aat_common.legacy_entry(data, st, state, cls, 4)
+        } else { .None }
+        let .Some(entry) = entry_opt else { break }
+
+        let flags = entry.flags
+        // CoreText skips mark/current substitution at end-of-text if mark was never set
+        if !(idx == len && !mark_set) {
+            if !is_mort {
+                let mark_idx = bloodbuzz.reader.read_u16(data, entry.payload_off) ?? 0xFFFFu16
+                let curr_idx = bloodbuzz.reader.read_u16(data, entry.payload_off + 2) ?? 0xFFFFu16
+                if mark_idx != 0xFFFF && mark < len && buf.infos[mark].glyph_id <= 0xFFFF {
+                    let loff_pos = subst_table_abs + mark_idx.to_u64() * 4
+                    if loff_pos + 4 <= sub_end {
+                        if bloodbuzz.reader.read_u32(data, loff_pos) is .Some(rel) {
+                            let l_abs = subst_table_abs + rel.to_u64()
+                            if l_abs < sub_end {
+                                let slice = data[l_abs..sub_end]
+                                if bloodbuzz.aat_common.lookup_u16(slice, 0, buf.infos[mark].glyph_id.to_u16()) is .Some(rep) {
+                                    buf.infos[mark].glyph_id = rep.to_u32()
+                                    if rep.to_u32() == bloodbuzz.aat_common.DELETED_GLYPH {
+                                        buf.infos[mark].is_aat_deleted = true
+                                        buf.has_aat_deleted = true
+                                    } else {
+                                        buf.infos[mark].is_aat_deleted = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if curr_idx != 0xFFFF && len > 0 {
+                    let ci = if idx < len { idx } else { len - 1 }
+                    if buf.infos[ci].glyph_id <= 0xFFFF {
+                        let loff_pos = subst_table_abs + curr_idx.to_u64() * 4
+                        if loff_pos + 4 <= sub_end {
+                            if bloodbuzz.reader.read_u32(data, loff_pos) is .Some(rel) {
+                                let l_abs = subst_table_abs + rel.to_u64()
+                                if l_abs < sub_end {
+                                    let slice = data[l_abs..sub_end]
+                                    if bloodbuzz.aat_common.lookup_u16(slice, 0, buf.infos[ci].glyph_id.to_u16()) is .Some(rep) {
+                                        buf.infos[ci].glyph_id = rep.to_u32()
+                                        if rep.to_u32() == bloodbuzz.aat_common.DELETED_GLYPH {
+                                            buf.infos[ci].is_aat_deleted = true
+                                            buf.has_aat_deleted = true
+                                        } else {
+                                            buf.infos[ci].is_aat_deleted = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // mort contextual: signed word offsets into subtable data; 0 = none, rep == 0 (NOTDEF) = no replacement
+                let mark_woff = bloodbuzz.reader.read_i16(data, entry.payload_off) ?? 0
+                let curr_woff = bloodbuzz.reader.read_i16(data, entry.payload_off + 2) ?? 0
+                if mark_woff != 0 && mark < len && buf.infos[mark].glyph_id <= 0xFFFF {
+                    let w = mark_woff.to_i64() + buf.infos[mark].glyph_id.to_i64()
+                    if w >= 0 {
+                        let bpos = sub_base + w.to_u64() * 2
+                        if bpos + 2 <= sub_end {
+                            if bloodbuzz.reader.read_u16(data, bpos) is .Some(rep) {
+                                if rep != 0 {
+                                    buf.infos[mark].glyph_id = rep.to_u32()
+                                    if rep.to_u32() == bloodbuzz.aat_common.DELETED_GLYPH {
+                                        buf.infos[mark].is_aat_deleted = true
+                                        buf.has_aat_deleted = true
+                                    } else {
+                                        buf.infos[mark].is_aat_deleted = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if curr_woff != 0 && len > 0 {
+                    let ci = if idx < len { idx } else { len - 1 }
+                    if buf.infos[ci].glyph_id <= 0xFFFF {
+                        let w = curr_woff.to_i64() + buf.infos[ci].glyph_id.to_i64()
+                        if w >= 0 {
+                            let bpos = sub_base + w.to_u64() * 2
+                            if bpos + 2 <= sub_end {
+                                if bloodbuzz.reader.read_u16(data, bpos) is .Some(rep) {
+                                    if rep != 0 {
+                                        buf.infos[ci].glyph_id = rep.to_u32()
+                                        if rep.to_u32() == bloodbuzz.aat_common.DELETED_GLYPH {
+                                            buf.infos[ci].is_aat_deleted = true
+                                            buf.has_aat_deleted = true
+                                        } else {
+                                            buf.infos[ci].is_aat_deleted = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (flags & 0x8000) != 0 {
+            mark_set = true
+            mark = idx
+        }
+
+        state = entry.new_state
+        if idx >= len { break }
+        if (flags & 0x4000) == 0 {
+            idx += 1
+        } else {
+            max_ops -= 1
+        }
+    }
+}
+
+priv fn apply_ligature(
+    data: [u8],
+    sub_base: u64,
+    sub_end: u64,
+    is_mort: bool,
+    ranges: [RangeFlags],
+    sub_flags: u32,
+    cluster_level: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let ext_opt: Option<bloodbuzz.aat_common.ExtStateTable> = if !is_mort {
+        bloodbuzz.aat_common.parse_ext_state_table(data, sub_base, sub_end)
+    } else { .None }
+    let leg_opt: Option<bloodbuzz.aat_common.LegacyStateTable> = if is_mort {
+        bloodbuzz.aat_common.parse_legacy_state_table(data, sub_base, sub_end)
+    } else { .None }
+    if ext_opt.is_none() && leg_opt.is_none() { return }
+
+    let lig_act_abs: u64 = sub_base
+    let comp_abs: u64 = sub_base
+    let lig_abs: u64 = sub_base
+    if !is_mort {
+        let .Some(a) = bloodbuzz.reader.read_u32(data, sub_base + 16) else { return }
+        let .Some(c) = bloodbuzz.reader.read_u32(data, sub_base + 20) else { return }
+        let .Some(l) = bloodbuzz.reader.read_u32(data, sub_base + 24) else { return }
+        lig_act_abs = sub_base + a.to_u64()
+        comp_abs = sub_base + c.to_u64()
+        lig_abs = sub_base + l.to_u64()
+    }
+    if lig_act_abs > sub_end || comp_abs > sub_end || lig_abs > sub_end { return }
+
+    let ob = outbuf_new(buf.infos, cluster_level)
+    let match_pos: Vec<u64> = Vec.with_capacity(64)
+    for k in 0..64 { match_pos.push(0) }
+    let match_len: u64 = 0
+
+    let state: i32 = bloodbuzz.aat_common.START_OF_TEXT
+    let max_ops: i32 = 65536
+    let multi_range = ranges.len() > 1
+
+    while max_ops > 0 {
+        let at_end = outbuf_at_end(ob)
+        if multi_range {
+            let rf = if !at_end {
+                flags_for_cluster(ranges, outbuf_cur(ob).cluster)
+            } else if !ob.left.is_empty() {
+                flags_for_cluster(ranges, ob.left[ob.left.len() - 1].cluster)
+            } else { 0 }
+            if (rf & sub_flags) == 0 {
+                if at_end { break }
+                state = bloodbuzz.aat_common.START_OF_TEXT
+                outbuf_next_glyph(mut ob)
+                continue
+            }
+        }
+
+        let cls: u16 = if !at_end {
+            let gid = outbuf_cur(ob).glyph_id
+            if ext_opt is .Some(st) { bloodbuzz.aat_common.ext_class(data, st, gid) }
+            else if leg_opt is .Some(st) { bloodbuzz.aat_common.legacy_class(data, st, gid) }
+            else { bloodbuzz.aat_common.CLASS_OUT_OF_BOUNDS }
+        } else {
+            bloodbuzz.aat_common.CLASS_END_OF_TEXT
+        }
+
+        let entry_opt: Option<bloodbuzz.aat_common.StateEntry> = if ext_opt is .Some(st) {
+            bloodbuzz.aat_common.ext_entry(data, st, state, cls, 2)
+        } else if leg_opt is .Some(st) {
+            bloodbuzz.aat_common.legacy_entry(data, st, state, cls, 0)
+        } else { .None }
+        let .Some(entry) = entry_opt else { break }
+
+        let flags = entry.flags
+        if (flags & 0x8000) != 0 {
+            if match_len != 0 && match_pos[(match_len - 1) % 64] == ob.left.len() {
+                match_len -= 1
+            }
+            match_pos[match_len % 64] = ob.left.len()
+            match_len += 1
+        }
+
+        let has_act = if !is_mort {
+            (flags & 0x2000) != 0
+        } else {
+            (flags & 0x3FFF) != 0
+        }
+        if has_act && match_len > 0 && !at_end {
+            let act_idx: u64 = if !is_mort {
+                (bloodbuzz.reader.read_u16(data, entry.payload_off) ?? 0).to_u64()
+            } else {
+                (flags & 0x3FFF).to_u64()
+            }
+            let end_pos = ob.left.len()
+            let cursor = match_len
+            let lig_idx: u32 = 0
+            let failed = false
+            while true {
+                if cursor == 0 {
+                    match_len = 0
+                    break
+                }
+                cursor -= 1
+                if !outbuf_move_to(mut ob, match_pos[cursor % 64]) {
+                    failed = true
+                    break
+                }
+                let act_off = if !is_mort { lig_act_abs + act_idx * 4 } else { sub_base + act_idx }
+                if act_off + 4 > sub_end { break }
+                let .Some(action) = bloodbuzz.reader.read_u32(data, act_off) else { break }
+
+                let uoff = action & 0x3FFF_FFFFu32
+                let offset: i64 = if (uoff & 0x2000_0000u32) != 0 {
+                    (uoff | 0xC000_0000u32).to_i32().to_i64()
+                } else {
+                    uoff.to_i64()
+                }
+
+                if outbuf_at_end(ob) { break }
+                let cur_gid = outbuf_cur(ob).glyph_id.to_i64()
+                let comp_i = cur_gid + offset
+                if comp_i < 0 { break }
+                let comp_pos = comp_abs + comp_i.to_u64() * 2
+                if comp_pos + 2 > sub_end { break }
+                let .Some(comp_val) = bloodbuzz.reader.read_u16(data, comp_pos) else { break }
+                lig_idx += comp_val.to_u32()
+
+                if (action & 0xC000_0000u32) != 0 {
+                    let lig_pos = if !is_mort { lig_abs + lig_idx.to_u64() * 2 } else { sub_base + lig_idx.to_u64() }
+                    if lig_pos + 2 > sub_end { break }
+                    let .Some(lig_gid) = bloodbuzz.reader.read_u16(data, lig_pos) else { break }
+                    outbuf_replace_glyph(mut ob, lig_gid.to_u32())
+
+                    let lig_end = match_pos[(match_len - 1) % 64] + 1
+                    while match_len - 1 > cursor {
+                        match_len -= 1
+                        if !outbuf_move_to(mut ob, match_pos[match_len % 64]) {
+                            failed = true
+                            break
+                        }
+                        outbuf_replace_glyph(mut ob, bloodbuzz.aat_common.DELETED_GLYPH)
+                    }
+                    if failed { break }
+                    if !outbuf_move_to(mut ob, lig_end) {
+                        failed = true
+                        break
+                    }
+                    outbuf_merge_out_clusters(mut ob, match_pos[cursor % 64], ob.left.len())
+                }
+
+                act_idx = if !is_mort { act_idx + 1 } else { act_idx + 4 }
+                if (action & 0x8000_0000u32) != 0 { break }
+            }
+            if !failed {
+                let _ = outbuf_move_to(mut ob, end_pos)
+            }
+        }
+
+        state = entry.new_state
+        if outbuf_at_end(ob) { break }
+        if (flags & 0x4000) == 0 {
+            outbuf_next_glyph(mut ob)
+        } else {
+            max_ops -= 1
+        }
+    }
+
+    outbuf_sync(move ob, mut buf)
+}
+
+priv fn apply_noncontextual(
+    data: [u8],
+    sub_base: u64,
+    sub_end: u64,
+    ranges: [RangeFlags],
+    sub_flags: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    if sub_base >= sub_end { return }
+    let slice = data[sub_base..sub_end]
+    let multi_range = ranges.len() > 1
+    for i in 0..buf.infos.len() {
+        if multi_range {
+            if (flags_for_cluster(ranges, buf.infos[i].cluster) & sub_flags) == 0 {
+                continue
+            }
+        }
+        let gid = buf.infos[i].glyph_id
+        if gid <= 0xFFFF {
+            if bloodbuzz.aat_common.lookup_u16(slice, 0, gid.to_u16()) is .Some(rep) {
+                buf.infos[i].glyph_id = rep.to_u32()
+                if rep.to_u32() == bloodbuzz.aat_common.DELETED_GLYPH {
+                    buf.infos[i].is_aat_deleted = true
+                    buf.has_aat_deleted = true
+                } else {
+                    buf.infos[i].is_aat_deleted = false
+                }
+            }
+        }
+    }
+}
+
+/// Mark `[left_start..right_end)` unsafe to break across OutBuf (HarfRust `unsafe_to_break_from_outbuffer`).
+priv fn outbuf_unsafe_to_break(mut ob: OutBuf, left_start: u64, take_right: u64) {
+    let n_left = ob.left.len()
+    let n_right = ob.right_rev.len()
+    let r_cnt = if take_right < n_right { take_right } else { n_right }
+    let l_cnt = if left_start < n_left { n_left - left_start } else { 0 }
+    if l_cnt + r_cnt < 2 || l_cnt + r_cnt > 255 { return }
+    let min_cl: u32 = std.u32.MAX
+    for i in left_start..n_left {
+        if ob.left[i].cluster < min_cl { min_cl = ob.left[i].cluster }
+    }
+    for j in 0..r_cnt {
+        let cl = ob.right_rev[n_right - 1 - j].cluster
+        if cl < min_cl { min_cl = cl }
+    }
+    let fl = bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_BREAK | bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_CONCAT
+    for i in left_start..n_left {
+        if ob.left[i].cluster != min_cl {
+            ob.left[i].flags = ob.left[i].flags | fl
+        }
+    }
+    for j in 0..r_cnt {
+        let ri = n_right - 1 - j
+        if ob.right_rev[ri].cluster != min_cl {
+            ob.right_rev[ri].flags = ob.right_rev[ri].flags | fl
+        }
+    }
+}
+
+priv fn apply_insertion(
+    data: [u8],
+    sub_base: u64,
+    sub_end: u64,
+    is_mort: bool,
+    ranges: [RangeFlags],
+    sub_flags: u32,
+    cluster_level: u32,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let ext_opt: Option<bloodbuzz.aat_common.ExtStateTable> = if !is_mort {
+        bloodbuzz.aat_common.parse_ext_state_table(data, sub_base, sub_end)
+    } else { .None }
+    let leg_opt: Option<bloodbuzz.aat_common.LegacyStateTable> = if is_mort {
+        bloodbuzz.aat_common.parse_legacy_state_table(data, sub_base, sub_end)
+    } else { .None }
+    if ext_opt.is_none() && leg_opt.is_none() { return }
+
+    let glyphs_abs: u64 = if !is_mort {
+        let .Some(g_off) = bloodbuzz.reader.read_u32(data, sub_base + 16) else { return }
+        sub_base + g_off.to_u64()
+    } else {
+        let .Some(g_off) = bloodbuzz.reader.read_u16(data, sub_base + 8) else { return }
+        sub_base + g_off.to_u64()
+    }
+    if glyphs_abs > sub_end { return }
+
+    let ob = outbuf_new(buf.infos, cluster_level)
+    let state: i32 = bloodbuzz.aat_common.START_OF_TEXT
+    let mark: u64 = 0
+    let max_ops: i32 = 65536
+    let multi_range = ranges.len() > 1
+
+    while max_ops > 0 {
+        let at_end = outbuf_at_end(ob)
+        if multi_range {
+            let rf = if !at_end {
+                flags_for_cluster(ranges, outbuf_cur(ob).cluster)
+            } else if !ob.left.is_empty() {
+                flags_for_cluster(ranges, ob.left[ob.left.len() - 1].cluster)
+            } else { 0 }
+            if (rf & sub_flags) == 0 {
+                if at_end { break }
+                state = bloodbuzz.aat_common.START_OF_TEXT
+                outbuf_next_glyph(mut ob)
+                continue
+            }
+        }
+
+        let cls: u16 = if !at_end {
+            let gid = outbuf_cur(ob).glyph_id
+            if ext_opt is .Some(st) { bloodbuzz.aat_common.ext_class(data, st, gid) }
+            else if leg_opt is .Some(st) { bloodbuzz.aat_common.legacy_class(data, st, gid) }
+            else { bloodbuzz.aat_common.CLASS_OUT_OF_BOUNDS }
+        } else {
+            bloodbuzz.aat_common.CLASS_END_OF_TEXT
+        }
+
+        let entry_opt: Option<bloodbuzz.aat_common.StateEntry> = if ext_opt is .Some(st) {
+            bloodbuzz.aat_common.ext_entry(data, st, state, cls, 4)
+        } else if leg_opt is .Some(st) {
+            bloodbuzz.aat_common.legacy_entry(data, st, state, cls, 4)
+        } else { .None }
+        let .Some(entry) = entry_opt else { break }
+
+        let flags = entry.flags
+        let curr_ins_idx = bloodbuzz.reader.read_u16(data, entry.payload_off) ?? 0xFFFFu16
+        let mark_ins_idx = bloodbuzz.reader.read_u16(data, entry.payload_off + 2) ?? 0xFFFFu16
+
+        // Granular safe-to-break check (HarfRust `morx.rs:717-747`)
+        let is_act = ((flags & 0x03FF) != 0) && (curr_ins_idx != 0xFFFF || mark_ins_idx != 0xFFFF)
+        let has_adv = (flags & 0x4000) == 0
+        if !ob.left.is_empty() && !at_end {
+            let cond2 = (state == bloodbuzz.aat_common.START_OF_TEXT) ||
+                        (!has_adv && entry.new_state == bloodbuzz.aat_common.START_OF_TEXT)
+            if !cond2 {
+                let e0_opt: Option<bloodbuzz.aat_common.StateEntry> = if ext_opt is .Some(st) {
+                    bloodbuzz.aat_common.ext_entry(data, st, bloodbuzz.aat_common.START_OF_TEXT, cls, 4)
+                } else if leg_opt is .Some(st) {
+                    bloodbuzz.aat_common.legacy_entry(data, st, bloodbuzz.aat_common.START_OF_TEXT, cls, 4)
+                } else { .None }
+                if e0_opt is .Some(e0) {
+                    let c0 = bloodbuzz.reader.read_u16(data, e0.payload_off) ?? 0xFFFFu16
+                    let m0 = bloodbuzz.reader.read_u16(data, e0.payload_off + 2) ?? 0xFFFFu16
+                    let act0 = ((e0.flags & 0x03FF) != 0) && (c0 != 0xFFFF || m0 != 0xFFFF)
+                    if !act0 && e0.new_state == entry.new_state && ((e0.flags & 0x4000) == 0) == has_adv {
+                        cond2 = true
+                    }
+                }
+            }
+            let cond3 = true
+            let eeot_opt: Option<bloodbuzz.aat_common.StateEntry> = if ext_opt is .Some(st) {
+                bloodbuzz.aat_common.ext_entry(data, st, state, bloodbuzz.aat_common.CLASS_END_OF_TEXT, 4)
+            } else if leg_opt is .Some(st) {
+                bloodbuzz.aat_common.legacy_entry(data, st, state, bloodbuzz.aat_common.CLASS_END_OF_TEXT, 4)
+            } else { .None }
+            if eeot_opt is .Some(eeot) {
+                let ce = bloodbuzz.reader.read_u16(data, eeot.payload_off) ?? 0xFFFFu16
+                let me = bloodbuzz.reader.read_u16(data, eeot.payload_off + 2) ?? 0xFFFFu16
+                if ((eeot.flags & 0x03FF) != 0) && (ce != 0xFFFF || me != 0xFFFF) { cond3 = false }
+            }
+            if is_act || !cond2 || !cond3 {
+                outbuf_unsafe_to_break(mut ob, ob.left.len() - 1, 1)
+            }
+        }
+
+        if mark_ins_idx != 0xFFFF || curr_ins_idx != 0xFFFF {
+            let mark_loc = ob.left.len()
+            if mark_ins_idx != 0xFFFF {
+                let count = (flags & 0x001F).to_u64()
+                max_ops -= count.to_i32()
+                if max_ops <= 0 { break }
+                let before = (flags & 0x0400) != 0
+                let end_pos = ob.left.len()
+                if outbuf_move_to(mut ob, mark) {
+                    if !outbuf_at_end(ob) && !before {
+                        outbuf_copy_glyph(mut ob)
+                    }
+                    for k in 0..count {
+                        let gpos = glyphs_abs + (mark_ins_idx.to_u64() + k) * 2
+                        if gpos + 2 <= sub_end {
+                            if bloodbuzz.reader.read_u16(data, gpos) is .Some(ig) {
+                                outbuf_output_glyph(mut ob, ig.to_u32())
+                            }
+                        }
+                    }
+                    if !outbuf_at_end(ob) && !before {
+                        outbuf_skip_glyph(mut ob)
+                    }
+                    let _ = outbuf_move_to(mut ob, end_pos + count)
+                    outbuf_unsafe_to_break(mut ob, mark, 1)
+                }
+            }
+            if (flags & 0x8000) != 0 {
+                mark = mark_loc
+            }
+            if curr_ins_idx != 0xFFFF {
+                let count = ((flags & 0x03E0) >> 5).to_u64()
+                max_ops -= count.to_i32()
+                if max_ops < 0 { break }
+                let before = (flags & 0x0800) != 0
+                let end_pos = ob.left.len()
+                if !outbuf_at_end(ob) && !before {
+                    outbuf_copy_glyph(mut ob)
+                }
+                for k in 0..count {
+                    let gpos = glyphs_abs + (curr_ins_idx.to_u64() + k) * 2
+                    if gpos + 2 <= sub_end {
+                        if bloodbuzz.reader.read_u16(data, gpos) is .Some(ig) {
+                            outbuf_output_glyph(mut ob, ig.to_u32())
+                        }
+                    }
+                }
+                if !outbuf_at_end(ob) && !before {
+                    outbuf_skip_glyph(mut ob)
+                }
+                let dst = if (flags & 0x4000) != 0 { end_pos } else { end_pos + count }
+                let _ = outbuf_move_to(mut ob, dst)
+            }
+        } else if (flags & 0x8000) != 0 {
+            mark = ob.left.len()
+        }
+
+        state = entry.new_state
+        if outbuf_at_end(ob) { break }
+        if (flags & 0x4000) == 0 {
+            outbuf_next_glyph(mut ob)
+        } else {
+            max_ops -= 1
+        }
+    }
+
+    outbuf_sync(move ob, mut buf)
+}
+
+// ============================================================================
+// Public Entrypoints: `has_valid_morx_or_mort` & `apply_morx`
+// ============================================================================
+
+priv fn morx_is_valid(morx: [u8], gsub_len: u32, gdef_len: u32) -> bool {
+    if morx.len() < 8 { return false }
+    if bloodbuzz.aat_common.is_morx_blocklisted(morx.len().to_u32(), gsub_len, gdef_len) {
+        return false
+    }
+    let .Some(n_chains) = bloodbuzz.reader.read_u32(morx, 4) else { return false }
+    let pos: u64 = 8
+    let total_subs: u64 = 0
+    for _ in 0..n_chains.to_u64() {
+        if pos + 16 > morx.len() { break }
+        let .Some(clen) = bloodbuzz.reader.read_u32(morx, pos + 4) else { break }
+        let .Some(nsubs) = bloodbuzz.reader.read_u32(morx, pos + 12) else { break }
+        total_subs += nsubs.to_u64()
+        if total_subs > bloodbuzz.aat_common.MAX_SUBTABLES.to_u64() { return false }
+        if clen < 16 { break }
+        pos += clen.to_u64()
+    }
+    true
+}
+
+priv fn mort_is_valid(mort: [u8]) -> bool {
+    if mort.len() < 8 { return false }
+    let .Some(n_chains) = bloodbuzz.reader.read_u32(mort, 4) else { return false }
+    let pos: u64 = 8
+    let total_subs: u64 = 0
+    for _ in 0..n_chains.to_u64() {
+        if pos + 12 > mort.len() { break }
+        let .Some(clen) = bloodbuzz.reader.read_u32(mort, pos + 4) else { break }
+        let .Some(nsubs) = bloodbuzz.reader.read_u16(mort, pos + 10) else { break }
+        total_subs += nsubs.to_u64()
+        if total_subs > bloodbuzz.aat_common.MAX_SUBTABLES.to_u64() { return false }
+        if clen < 12 { break }
+        pos += clen.to_u64()
+    }
+    true
+}
+
+/// Exact HarfBuzz/HarfRust `apply_morx` gating (`ot/map.rs:378`).
+pub fn should_apply_morx(font_data: [u8], face_index: u32, is_vertical: bool) -> bool {
+    let gsub_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'))
+    if is_vertical && gsub_opt.is_some() { return false }
+    let gsub_len: u32 = if gsub_opt is .Some(g) { g.len().to_u32() } else { 0 }
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let gdef_len: u32 = if gdef_opt is .Some(gd) { gd.len().to_u32() } else { 0 }
+    if bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('m', 'o', 'r', 'x')) is .Some(morx) {
+        if morx_is_valid(morx, gsub_len, gdef_len) { return true }
+    }
+    if bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('m', 'o', 'r', 't')) is .Some(mort) {
+        if mort_is_valid(mort) { return true }
+    }
+    false
+}
+
+/// Apply AAT `morx` or legacy `mort` glyph metamorphosis chains (buffer in logical order).
+pub fn apply_morx(
+    font_data: [u8],
+    face_index: u32,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let gsub_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'))
+    let gsub_len: u32 = if gsub_opt is .Some(g) { g.len().to_u32() } else { 0 }
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let gdef_len: u32 = if gdef_opt is .Some(gd) { gd.len().to_u32() } else { 0 }
+
+    let is_mort = false
+    let table_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('m', 'o', 'r', 'x'))
+    let use_morx = if table_opt is .Some(mx) { morx_is_valid(mx, gsub_len, gdef_len) } else { false }
+    if !use_morx {
+        table_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('m', 'o', 'r', 't'))
+        is_mort = true
+    }
+    let .Some(table) = table_opt else { return }
+    if table.len() < 8 { return }
+    let .Some(n_chains) = bloodbuzz.reader.read_u32(table, 4) else { return }
+
+    bloodbuzz.buffer.unsafe_to_concat_all(mut buf)
+
+    let feat_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('f', 'e', 'a', 't'))
+    let ltag_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('l', 't', 'a', 'g'))
+    let reqs = collect_aat_features(feat_opt, cfg)
+
+    let is_vertical = cfg.direction == .Ttb || cfg.direction == .Btt
+    let is_backward = cfg.direction == .Rtl || cfg.direction == .Btt
+    let buffer_is_reversed = false
+
+    let chain_pos: u64 = 8
+    for _ in 0..n_chains.to_u64() {
+        if buffer_is_reversed {
+            bloodbuzz.buffer.reverse(mut buf)
+            buffer_is_reversed = false
+        }
+        let hdr_len: u64 = if is_mort { 12 } else { 16 }
+        if chain_pos + hdr_len > table.len() { break }
+        let .Some(default_flags) = bloodbuzz.reader.read_u32(table, chain_pos) else { break }
+        let .Some(chain_len) = bloodbuzz.reader.read_u32(table, chain_pos + 4) else { break }
+        let n_feat: u64 = if is_mort {
+            (bloodbuzz.reader.read_u16(table, chain_pos + 8) ?? 0).to_u64()
+        } else {
+            (bloodbuzz.reader.read_u32(table, chain_pos + 8) ?? 0).to_u64()
+        }
+        let n_subs: u64 = if is_mort {
+            (bloodbuzz.reader.read_u16(table, chain_pos + 10) ?? 0).to_u64()
+        } else {
+            (bloodbuzz.reader.read_u32(table, chain_pos + 12) ?? 0).to_u64()
+        }
+        if chain_len.to_u64() < hdr_len { break }
+        let chain_end = chain_pos + chain_len.to_u64()
+        let clamped_chain_end = if chain_end <= table.len() { chain_end } else { table.len() }
+
+        let feat_off = chain_pos + hdr_len
+        let sub_pos = feat_off + n_feat * 12
+        let ranges = compile_chain_flags(
+            table, default_flags, feat_off, n_feat, ltag_opt, cfg.raw_language, reqs.view_of()
+        )
+
+        for _ in 0..n_subs {
+            let shdr: u64 = if is_mort { 8 } else { 12 }
+            if sub_pos + shdr > clamped_chain_end { break }
+            let slen: u64 = if is_mort {
+                (bloodbuzz.reader.read_u16(table, sub_pos) ?? 0).to_u64()
+            } else {
+                (bloodbuzz.reader.read_u32(table, sub_pos) ?? 0).to_u64()
+            }
+            let cov: u32 = if is_mort {
+                (bloodbuzz.reader.read_u16(table, sub_pos + 2) ?? 0).to_u32() << 16
+            } else {
+                bloodbuzz.reader.read_u32(table, sub_pos + 4) ?? 0
+            }
+            let raw_fmt: u8 = if is_mort {
+                ((bloodbuzz.reader.read_u16(table, sub_pos + 2) ?? 0) & 0xFF).to_u8()
+            } else {
+                (cov & 0xFF).to_u8()
+            }
+            let sub_flags: u32 = if is_mort {
+                bloodbuzz.reader.read_u32(table, sub_pos + 4) ?? 0
+            } else {
+                bloodbuzz.reader.read_u32(table, sub_pos + 8) ?? 0
+            }
+            if slen < shdr { break }
+            let sub_base = sub_pos + shdr
+            let sub_end_raw = sub_pos + slen
+            let sub_end = if sub_end_raw <= clamped_chain_end { sub_end_raw } else { clamped_chain_end }
+            sub_pos = sub_end_raw
+
+            if ranges.len() == 1 && (sub_flags & ranges[0].flags) == 0 {
+                continue
+            }
+
+            let is_all_dirs = (cov & 0x2000_0000u32) != 0
+            let is_vert_sub = (cov & 0x8000_0000u32) != 0
+            if !is_all_dirs && is_vertical != is_vert_sub {
+                continue
+            }
+
+            let is_logical = (cov & 0x1000_0000u32) != 0
+            let is_backwards_sub = (cov & 0x4000_0000u32) != 0
+            let want_reverse = if is_logical {
+                is_backwards_sub
+            } else {
+                is_backwards_sub != is_backward
+            }
+            if want_reverse != buffer_is_reversed {
+                bloodbuzz.buffer.reverse(mut buf)
+                buffer_is_reversed = want_reverse
+            }
+
+            if raw_fmt == 0 {
+                apply_rearrangement(table, sub_base, sub_end, is_mort, ranges.view_of(), sub_flags, cfg.cluster_level, mut buf)
+            } else if raw_fmt == 1 {
+                apply_contextual(table, sub_base, sub_end, is_mort, ranges.view_of(), sub_flags, mut buf)
+            } else if raw_fmt == 2 {
+                apply_ligature(table, sub_base, sub_end, is_mort, ranges.view_of(), sub_flags, cfg.cluster_level, mut buf)
+            } else if raw_fmt == 4 {
+                apply_noncontextual(table, sub_base, sub_end, ranges.view_of(), sub_flags, mut buf)
+            } else if raw_fmt == 5 {
+                apply_insertion(table, sub_base, sub_end, is_mort, ranges.view_of(), sub_flags, cfg.cluster_level, mut buf)
+            }
+        }
+
+        chain_pos = chain_end
+    }
+
+    if buffer_is_reversed {
+        bloodbuzz.buffer.reverse(mut buf)
+    }
+}

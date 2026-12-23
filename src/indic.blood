@@ -1,0 +1,1270 @@
+namespace bloodbuzz.indic
+
+pub const MASK_RPHF: u32 = 1 << 0
+pub const MASK_PREF: u32 = 1 << 1
+pub const MASK_BLWF: u32 = 1 << 2
+pub const MASK_ABVF: u32 = 1 << 3
+pub const MASK_HALF: u32 = 1 << 4
+pub const MASK_PSTF: u32 = 1 << 5
+pub const MASK_INIT: u32 = 1 << 6
+
+const REPH_MODE_IMPLICIT: u8 = 0
+const REPH_MODE_EXPLICIT: u8 = 1
+const REPH_MODE_LOG_REPHA: u8 = 2
+
+const BLWF_PRE_AND_POST: u8 = 0
+const BLWF_POST_ONLY: u8 = 1
+
+@derive(Copy, Eq)
+pub struct IndicConfig {
+    pub has_old_spec: bool = false
+    pub virama: u32 = 0
+    pub reph_pos: u8 = bloodbuzz.indic_table.POS_BEFORE_POST
+    pub reph_mode: u8 = REPH_MODE_IMPLICIT
+    pub blwf_mode: u8 = BLWF_PRE_AND_POST
+}
+
+priv fn config_for_script(sc: u32) -> IndicConfig {
+    if sc == bloodbuzz.reader.tag('D', 'e', 'v', 'a') {
+        return IndicConfig { has_old_spec: true, virama: 0x094D, reph_pos: bloodbuzz.indic_table.POS_BEFORE_POST, reph_mode: REPH_MODE_IMPLICIT, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    if sc == bloodbuzz.reader.tag('B', 'e', 'n', 'g') {
+        return IndicConfig { has_old_spec: true, virama: 0x09CD, reph_pos: bloodbuzz.indic_table.POS_AFTER_SUB, reph_mode: REPH_MODE_IMPLICIT, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    if sc == bloodbuzz.reader.tag('G', 'u', 'r', 'u') {
+        return IndicConfig { has_old_spec: true, virama: 0x0A4D, reph_pos: bloodbuzz.indic_table.POS_BEFORE_SUB, reph_mode: REPH_MODE_IMPLICIT, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    if sc == bloodbuzz.reader.tag('G', 'u', 'j', 'r') {
+        return IndicConfig { has_old_spec: true, virama: 0x0ACD, reph_pos: bloodbuzz.indic_table.POS_BEFORE_POST, reph_mode: REPH_MODE_IMPLICIT, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    if sc == bloodbuzz.reader.tag('O', 'r', 'y', 'a') {
+        return IndicConfig { has_old_spec: true, virama: 0x0B4D, reph_pos: bloodbuzz.indic_table.POS_AFTER_MAIN, reph_mode: REPH_MODE_IMPLICIT, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    if sc == bloodbuzz.reader.tag('T', 'a', 'm', 'l') {
+        return IndicConfig { has_old_spec: true, virama: 0x0BCD, reph_pos: bloodbuzz.indic_table.POS_AFTER_POST, reph_mode: REPH_MODE_IMPLICIT, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    if sc == bloodbuzz.reader.tag('T', 'e', 'l', 'u') {
+        return IndicConfig { has_old_spec: true, virama: 0x0C4D, reph_pos: bloodbuzz.indic_table.POS_AFTER_POST, reph_mode: REPH_MODE_EXPLICIT, blwf_mode: BLWF_POST_ONLY }
+    }
+    if sc == bloodbuzz.reader.tag('K', 'n', 'd', 'a') {
+        return IndicConfig { has_old_spec: true, virama: 0x0CCD, reph_pos: bloodbuzz.indic_table.POS_AFTER_POST, reph_mode: REPH_MODE_IMPLICIT, blwf_mode: BLWF_POST_ONLY }
+    }
+    if sc == bloodbuzz.reader.tag('M', 'l', 'y', 'm') {
+        return IndicConfig { has_old_spec: true, virama: 0x0D4D, reph_pos: bloodbuzz.indic_table.POS_AFTER_MAIN, reph_mode: REPH_MODE_LOG_REPHA, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    if sc == bloodbuzz.reader.tag('S', 'i', 'n', 'h') {
+        return IndicConfig { has_old_spec: false, virama: 0x0DCA, reph_pos: bloodbuzz.indic_table.POS_AFTER_POST, reph_mode: REPH_MODE_EXPLICIT, blwf_mode: BLWF_PRE_AND_POST }
+    }
+    IndicConfig {}
+}
+
+/// Returns true if `iso_script` is one of the 9 classic Indic scripts.
+pub fn is_indic_script(sc: u32) -> bool {
+    sc == bloodbuzz.reader.tag('B', 'e', 'n', 'g') ||
+    sc == bloodbuzz.reader.tag('D', 'e', 'v', 'a') ||
+    sc == bloodbuzz.reader.tag('G', 'u', 'j', 'r') ||
+    sc == bloodbuzz.reader.tag('G', 'u', 'r', 'u') ||
+    sc == bloodbuzz.reader.tag('K', 'n', 'd', 'a') ||
+    sc == bloodbuzz.reader.tag('M', 'l', 'y', 'm') ||
+    sc == bloodbuzz.reader.tag('O', 'r', 'y', 'a') ||
+    sc == bloodbuzz.reader.tag('T', 'a', 'm', 'l') ||
+    sc == bloodbuzz.reader.tag('T', 'e', 'l', 'u')
+}
+
+/// Indic custom decomposition (matches HarfRust `indic::decompose`).
+pub fn decompose(ab: u32) -> Option<bloodbuzz.unicode.DecompPair> {
+    if ab == 0x0931 || ab == 0x09DC || ab == 0x09DD || ab == 0x0B94 {
+        return .None
+    }
+    bloodbuzz.unicode.decompose(ab)
+}
+
+/// Indic custom composition (matches HarfRust `indic::compose`).
+pub fn compose(a: u32, b: u32) -> Option<u32> {
+    if bloodbuzz.unicode.is_mark(a) { return .None }
+    if a == 0x09AF && b == 0x09BC { return .Some(0x09DF) }
+    bloodbuzz.unicode.compose(a, b)
+}
+
+priv fn is_consonant(info: bloodbuzz.buffer.GlyphInfo) -> bool {
+    if info.is_ligated { return false }
+    let c = info.category
+    c == bloodbuzz.indic_table.OT_C ||
+    c == bloodbuzz.indic_table.OT_CS ||
+    c == bloodbuzz.indic_table.OT_Ra ||
+    c == bloodbuzz.indic_table.OT_CM ||
+    c == bloodbuzz.indic_table.OT_V ||
+    c == bloodbuzz.indic_table.OT_PLACEHOLDER ||
+    c == bloodbuzz.indic_table.OT_DOTTEDCIRCLE
+}
+
+priv fn is_joiner(info: bloodbuzz.buffer.GlyphInfo) -> bool {
+    if info.is_ligated { return false }
+    info.category == bloodbuzz.indic_table.OT_ZWJ || info.category == bloodbuzz.indic_table.OT_ZWNJ
+}
+
+priv fn is_halant(info: bloodbuzz.buffer.GlyphInfo) -> bool {
+    if info.is_ligated { return false }
+    info.category == bloodbuzz.indic_table.OT_H
+}
+
+priv fn ligated_and_didnt_multiply(info: bloodbuzz.buffer.GlyphInfo) -> bool {
+    info.is_ligated && !info.is_multiplied
+}
+
+priv fn consonant_position_from_ot(
+    gsub: [u8],
+    ll_off: u64,
+    script_off: u64,
+    fl_off: u64,
+    gdef: [u8],
+    cfg: bloodbuzz.options.ShapeConfig,
+    vc: bloodbuzz.var.VarCoords,
+    consonant: u32,
+    virama: u32,
+    zero_context: bool,
+) -> u8 {
+    let vc_pair: [u32; 2] = [virama, consonant]
+    let cv_pair: [u32; 2] = [consonant, virama]
+
+    let t_blwf = bloodbuzz.reader.tag('b', 'l', 'w', 'f')
+    let t_vatu = bloodbuzz.reader.tag('v', 'a', 't', 'u')
+    let t_pstf = bloodbuzz.reader.tag('p', 's', 't', 'f')
+    let t_pref = bloodbuzz.reader.tag('p', 'r', 'e', 'f')
+
+    if bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_blwf, vc_pair, zero_context) ||
+       bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_blwf, cv_pair, zero_context) ||
+       bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_vatu, vc_pair, zero_context) ||
+       bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_vatu, cv_pair, zero_context) {
+        return bloodbuzz.indic_table.POS_BELOW_C
+    }
+    if bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_pstf, vc_pair, zero_context) ||
+       bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_pstf, cv_pair, zero_context) {
+        return bloodbuzz.indic_table.POS_POST_C
+    }
+    if bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_pref, vc_pair, zero_context) ||
+       bloodbuzz.ot.would_apply_feature(gsub, ll_off, script_off, fl_off, gdef, cfg, vc, t_pref, cv_pair, zero_context) {
+        return bloodbuzz.indic_table.POS_POST_C
+    }
+    bloodbuzz.indic_table.POS_BASE_C
+}
+
+@overflow(wrap)
+priv fn initial_reordering_consonant_syllable(
+    gsub: [u8],
+    ll_off: u64,
+    rphf_lookups: [u16],
+    rphf_digest: bloodbuzz.ot.BufDigest,
+    pref_lookups: [u16],
+    icfg: IndicConfig,
+    iso_script: u32,
+    is_old_spec: bool,
+    zero_context: bool,
+    has_rphf: bool,
+    has_pref: bool,
+    start: u64,
+    end: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let knda = bloodbuzz.reader.tag('K', 'n', 'd', 'a')
+    let deva = bloodbuzz.reader.tag('D', 'e', 'v', 'a')
+
+    // Kannada Ra+H+ZWJ -> Ra+ZWJ+H
+    if iso_script == knda && start + 3 <= end &&
+       !buf.infos[start].is_ligated && buf.infos[start].category == bloodbuzz.indic_table.OT_Ra &&
+       !buf.infos[start + 1].is_ligated && buf.infos[start + 1].category == bloodbuzz.indic_table.OT_H &&
+       !buf.infos[start + 2].is_ligated && buf.infos[start + 2].category == bloodbuzz.indic_table.OT_ZWJ {
+        bloodbuzz.buffer.merge_clusters(mut buf, start + 1, start + 3)
+        let tmp = buf.infos[start + 1]
+        buf.infos[start + 1] = buf.infos[start + 2]
+        buf.infos[start + 2] = tmp
+    }
+
+    // 1. Find base consonant
+    let base = end
+    let has_reph = false
+    let limit = start
+
+    if has_rphf && start + 3 <= end &&
+       bloodbuzz.ot.digest_may_have(rphf_digest, buf.infos[start].glyph_id) &&
+       ((icfg.reph_mode == REPH_MODE_IMPLICIT && !is_joiner(buf.infos[start + 2])) ||
+        (icfg.reph_mode == REPH_MODE_EXPLICIT && buf.infos[start + 2].category == bloodbuzz.indic_table.OT_ZWJ)) {
+        let g2: [u32; 2] = [buf.infos[start].glyph_id, buf.infos[start + 1].glyph_id]
+        let forms_reph = bloodbuzz.ot.would_apply_lookups(gsub, ll_off, rphf_lookups, g2, zero_context)
+        if !forms_reph && icfg.reph_mode == REPH_MODE_EXPLICIT {
+            let g3: [u32; 3] = [buf.infos[start].glyph_id, buf.infos[start + 1].glyph_id, buf.infos[start + 2].glyph_id]
+            forms_reph = bloodbuzz.ot.would_apply_lookups(gsub, ll_off, rphf_lookups, g3, zero_context)
+        }
+        if forms_reph {
+            limit += 2
+            while limit < end && is_joiner(buf.infos[limit]) { limit += 1 }
+            base = start
+            has_reph = true
+        }
+    } else if icfg.reph_mode == REPH_MODE_LOG_REPHA && buf.infos[start].category == bloodbuzz.indic_table.OT_Repha {
+        limit += 1
+        while limit < end && is_joiner(buf.infos[limit]) { limit += 1 }
+        base = start
+        has_reph = true
+    }
+
+    // Walk backwards from end to find base
+    let ii = end
+    let seen_below = false
+    while true {
+        ii -= 1
+        let info = buf.infos[ii]
+        if is_consonant(info) {
+            if info.position != bloodbuzz.indic_table.POS_BELOW_C &&
+               (info.position != bloodbuzz.indic_table.POS_POST_C || seen_below) {
+                base = ii
+                break
+            }
+            if info.position == bloodbuzz.indic_table.POS_BELOW_C {
+                seen_below = true
+            }
+            base = ii
+        } else {
+            if start < ii &&
+               info.category == bloodbuzz.indic_table.OT_ZWJ &&
+               buf.infos[ii - 1].category == bloodbuzz.indic_table.OT_H {
+                break
+            }
+        }
+        if ii <= limit { break }
+    }
+
+    if has_reph && base == start && limit - base <= 2 {
+        has_reph = false
+    }
+
+    // Reorder positions
+    for i in start..base {
+        if buf.infos[i].position > bloodbuzz.indic_table.POS_PRE_C {
+            buf.infos[i].position = bloodbuzz.indic_table.POS_PRE_C
+        }
+    }
+    if base < end {
+        buf.infos[base].position = bloodbuzz.indic_table.POS_BASE_C
+    }
+    if has_reph {
+        buf.infos[start].position = bloodbuzz.indic_table.POS_RA_TO_BECOME_REPH
+    }
+
+    // Old-spec: move first post-base Halant after last consonant
+    if is_old_spec {
+        let disallow_double = (iso_script == knda)
+        for i in (base + 1)..end {
+            if buf.infos[i].category == bloodbuzz.indic_table.OT_H {
+                let j = end - 1
+                while j > i {
+                    if is_consonant(buf.infos[j]) || (disallow_double && buf.infos[j].category == bloodbuzz.indic_table.OT_H) {
+                        break
+                    }
+                    j -= 1
+                }
+                if buf.infos[j].category != bloodbuzz.indic_table.OT_H && j > i {
+                    bloodbuzz.buffer.rotate_left(mut buf, i, j + 1, 1)
+                }
+                break
+            }
+        }
+    }
+
+    // Attach misc marks to previous char
+    let last_pos = bloodbuzz.indic_table.POS_START
+    for i in start..end {
+        let cat = buf.infos[i].category
+        let ok = cat == bloodbuzz.indic_table.OT_ZWJ ||
+                 cat == bloodbuzz.indic_table.OT_ZWNJ ||
+                 cat == bloodbuzz.indic_table.OT_N ||
+                 cat == bloodbuzz.indic_table.OT_RS ||
+                 cat == bloodbuzz.indic_table.OT_CM ||
+                 cat == bloodbuzz.indic_table.OT_H
+        if ok {
+            let pos = last_pos
+            if cat == bloodbuzz.indic_table.OT_H && pos == bloodbuzz.indic_table.POS_PRE_M {
+                let j = i
+                while j > start {
+                    j -= 1
+                    if buf.infos[j].position != bloodbuzz.indic_table.POS_PRE_M {
+                        pos = buf.infos[j].position
+                        break
+                    }
+                }
+            }
+            buf.infos[i].position = pos
+        } else if buf.infos[i].position != bloodbuzz.indic_table.POS_SMVD {
+            if cat == bloodbuzz.indic_table.OT_MPst && i > start && buf.infos[i - 1].category == bloodbuzz.indic_table.OT_SM {
+                buf.infos[i - 1].position = buf.infos[i].position
+            }
+            last_pos = buf.infos[i].position
+        }
+    }
+
+    // Post-base consonants own anything before them since last consonant or matra
+    let last = base
+    for i in (base + 1)..end {
+        let info = buf.infos[i]
+        if is_consonant(info) {
+            for k in (last + 1)..i {
+                if buf.infos[k].position < bloodbuzz.indic_table.POS_SMVD {
+                    buf.infos[k].position = info.position
+                }
+            }
+            last = i
+        } else if info.category == bloodbuzz.indic_table.OT_M || info.category == bloodbuzz.indic_table.OT_MPst {
+            last = i
+        }
+    }
+
+    // Stable sort by position, using syllable temporarily for sort accounting
+    let saved_syl = buf.infos[start].syllable
+    for i in start..end {
+        buf.infos[i].syllable = (i - start).to_u8()
+    }
+    let sk = start + 1
+    while sk < end {
+        let item = buf.infos[sk]
+        let sj = sk
+        while sj > start && buf.infos[sj - 1].position > item.position {
+            buf.infos[sj] = buf.infos[sj - 1]
+            sj -= 1
+        }
+        buf.infos[sj] = item
+        sk += 1
+    }
+
+    // Find base again and flip left-matra sequence
+    let first_left = end
+    let last_left = end
+    base = end
+    for i in start..end {
+        if buf.infos[i].position == bloodbuzz.indic_table.POS_BASE_C {
+            base = i
+            break
+        } else if buf.infos[i].position == bloodbuzz.indic_table.POS_PRE_M {
+            if first_left == end { first_left = i }
+            last_left = i
+        }
+    }
+
+    if first_left < last_left {
+        bloodbuzz.buffer.reverse_range(mut buf, first_left, last_left + 1)
+        let li = first_left
+        for lj in first_left..=last_left {
+            let c = buf.infos[lj].category
+            if c == bloodbuzz.indic_table.OT_M || c == bloodbuzz.indic_table.OT_MPst {
+                bloodbuzz.buffer.reverse_range(mut buf, li, lj + 1)
+                li = lj + 1
+            }
+        }
+    }
+
+    // Merge clusters for reordered post-base items
+    if is_old_spec || end - start > 127 {
+        bloodbuzz.buffer.merge_clusters(mut buf, base, end)
+    } else {
+        for i in base..end {
+            let order = buf.infos[i].syllable
+            if order != 255 {
+                let mn = i
+                let mx = i
+                let j = start + order.to_u64()
+                while j != i {
+                    if j < mn { mn = j }
+                    if j > mx { mx = j }
+                    let nxt = start + buf.infos[j].syllable.to_u64()
+                    buf.infos[j].syllable = 255
+                    j = nxt
+                }
+                let mstart = if base > mn { base } else { mn }
+                bloodbuzz.buffer.merge_clusters(mut buf, mstart, mx + 1)
+            }
+        }
+    }
+
+    // Restore syllable
+    for i in start..end {
+        buf.infos[i].syllable = saved_syl
+    }
+
+    // Setup per-glyph feature masks
+    // Reph
+    for i in start..end {
+        if buf.infos[i].position != bloodbuzz.indic_table.POS_RA_TO_BECOME_REPH { break }
+        buf.infos[i].mask = buf.infos[i].mask | MASK_RPHF
+    }
+    // Pre-base
+    let pre_mask: u32 = MASK_HALF | (if !is_old_spec && icfg.blwf_mode == BLWF_PRE_AND_POST { MASK_BLWF } else { 0u32 })
+    for i in start..base {
+        buf.infos[i].mask = buf.infos[i].mask | pre_mask
+    }
+    // Post-base
+    let post_mask: u32 = MASK_BLWF | MASK_ABVF | MASK_PSTF
+    for i in (base + 1)..end {
+        buf.infos[i].mask = buf.infos[i].mask | post_mask
+    }
+
+    // Old-spec Devanagari eyelash Ra
+    if is_old_spec && iso_script == deva && base >= start + 2 {
+        for i in start..(base - 1) {
+            if buf.infos[i].category == bloodbuzz.indic_table.OT_Ra &&
+               buf.infos[i + 1].category == bloodbuzz.indic_table.OT_H &&
+               (i + 2 == base || buf.infos[i + 2].category != bloodbuzz.indic_table.OT_ZWJ) {
+                buf.infos[i].mask = buf.infos[i].mask | MASK_BLWF
+                buf.infos[i + 1].mask = buf.infos[i + 1].mask | MASK_BLWF
+            }
+        }
+    }
+
+    // Mark Halant+Ra for pref
+    if has_pref && base + 2 < end {
+        for i in (base + 1)..(end - 1) {
+            let gp: [u32; 2] = [buf.infos[i].glyph_id, buf.infos[i + 1].glyph_id]
+            if bloodbuzz.ot.would_apply_lookups(gsub, ll_off, pref_lookups, gp, zero_context) {
+                buf.infos[i].mask = buf.infos[i].mask | MASK_PREF
+                buf.infos[i + 1].mask = buf.infos[i + 1].mask | MASK_PREF
+                break
+            }
+        }
+    }
+
+    // Apply ZWJ/ZWNJ effects: ZWNJ disables HALF on preceding consonant cluster
+    for i in (start + 1)..end {
+        if is_joiner(buf.infos[i]) {
+            let non_joiner = buf.infos[i].category == bloodbuzz.indic_table.OT_ZWNJ
+            let j = i
+            while true {
+                j -= 1
+                if non_joiner {
+                    buf.infos[j].mask = buf.infos[j].mask & (0xFFFFFFFFu32 ^ MASK_HALF)
+                }
+                if j <= start || is_consonant(buf.infos[j]) { break }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn final_reordering_syllable(
+    cfg: bloodbuzz.options.ShapeConfig,
+    icfg: IndicConfig,
+    iso_script: u32,
+    has_pref: bool,
+    virama_gid_opt: Option<u32>,
+    start: u64,
+    end: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    if virama_gid_opt is .Some(vgid) {
+        for i in start..end {
+            if buf.infos[i].glyph_id == vgid && buf.infos[i].is_ligated && buf.infos[i].is_multiplied {
+                buf.infos[i].category = bloodbuzz.indic_table.OT_H
+                buf.infos[i].is_ligated = false
+                buf.infos[i].is_multiplied = false
+            }
+        }
+    }
+
+    let mlym = bloodbuzz.reader.tag('M', 'l', 'y', 'm')
+    let taml = bloodbuzz.reader.tag('T', 'a', 'm', 'l')
+    let try_pref = has_pref
+    let base = start
+
+    while base < end {
+        if buf.infos[base].position >= bloodbuzz.indic_table.POS_BASE_C {
+            if try_pref && base + 1 < end {
+                for i in (base + 1)..end {
+                    if (buf.infos[i].mask & MASK_PREF) != 0 {
+                        if !(buf.infos[i].is_substituted && ligated_and_didnt_multiply(buf.infos[i])) {
+                            base = i
+                            while base < end && is_halant(buf.infos[base]) { base += 1 }
+                            if base < end {
+                                buf.infos[base].position = bloodbuzz.indic_table.POS_BASE_C
+                            }
+                            try_pref = false
+                        }
+                        break
+                    }
+                }
+                if base == end { break }
+            }
+
+            if iso_script == mlym {
+                let i = base + 1
+                while i < end {
+                    while i < end && is_joiner(buf.infos[i]) { i += 1 }
+                    if i == end || !is_halant(buf.infos[i]) { break }
+                    i += 1
+                    while i < end && is_joiner(buf.infos[i]) { i += 1 }
+                    if i < end && is_consonant(buf.infos[i]) && buf.infos[i].position == bloodbuzz.indic_table.POS_BELOW_C {
+                        base = i
+                        buf.infos[i].position = bloodbuzz.indic_table.POS_BASE_C
+                    }
+                    i += 1
+                }
+            }
+
+            if start < base && buf.infos[base].position > bloodbuzz.indic_table.POS_BASE_C {
+                base -= 1
+            }
+            break
+        }
+        base += 1
+    }
+
+    if base == end && start < base && !buf.infos[base - 1].is_ligated && buf.infos[base - 1].category == bloodbuzz.indic_table.OT_ZWJ {
+        base -= 1
+    }
+
+    if base < end {
+        while start < base && !buf.infos[base].is_ligated &&
+              (buf.infos[base].category == bloodbuzz.indic_table.OT_N || buf.infos[base].category == bloodbuzz.indic_table.OT_H) {
+            base -= 1
+        }
+    }
+
+    // Reorder pre-base matras
+    if start + 1 < end && start < base {
+        let new_pos = if base == end { base - 2 } else { base - 1 }
+        if iso_script != mlym && iso_script != taml {
+            while true {
+                while new_pos > start {
+                    let inf = buf.infos[new_pos]
+                    let is_stop = !inf.is_ligated &&
+                        (inf.category == bloodbuzz.indic_table.OT_M ||
+                         inf.category == bloodbuzz.indic_table.OT_MPst ||
+                         inf.category == bloodbuzz.indic_table.OT_H)
+                    if is_stop { break }
+                    new_pos -= 1
+                }
+                if is_halant(buf.infos[new_pos]) && buf.infos[new_pos].position != bloodbuzz.indic_table.POS_PRE_M {
+                    if new_pos + 1 < end && buf.infos[new_pos + 1].category == bloodbuzz.indic_table.OT_ZWJ {
+                        if new_pos > start {
+                            new_pos -= 1
+                            continue
+                        }
+                    }
+                } else {
+                    new_pos = start
+                }
+                break
+            }
+        }
+
+        if start < new_pos && buf.infos[new_pos].position != bloodbuzz.indic_table.POS_PRE_M {
+            let i = new_pos
+            while i >= start + 1 {
+                if buf.infos[i - 1].position == bloodbuzz.indic_table.POS_PRE_M {
+                    let old_pos = i - 1
+                    if old_pos < base && base <= new_pos { base -= 1 }
+                    bloodbuzz.buffer.rotate_left(mut buf, old_pos, new_pos + 1, 1)
+                    let mend = if end < base + 1 { end } else { base + 1 }
+                    bloodbuzz.buffer.merge_clusters(mut buf, new_pos, mend)
+                    new_pos -= 1
+                }
+                i -= 1
+            }
+        } else {
+            for i in start..base {
+                if buf.infos[i].position == bloodbuzz.indic_table.POS_PRE_M {
+                    let mend = if end < base + 1 { end } else { base + 1 }
+                    bloodbuzz.buffer.merge_clusters(mut buf, i, mend)
+                    break
+                }
+            }
+        }
+    }
+
+    // Reorder Reph
+    if start + 1 < end && buf.infos[start].position == bloodbuzz.indic_table.POS_RA_TO_BECOME_REPH {
+        let is_log_repha = buf.infos[start].category == bloodbuzz.indic_table.OT_Repha
+        let lig_no_mult = ligated_and_didnt_multiply(buf.infos[start])
+        if is_log_repha != lig_no_mult {
+            let new_reph_pos: u64 = end - 1
+            let found_reph = false
+
+            if icfg.reph_pos != bloodbuzz.indic_table.POS_AFTER_POST {
+                // Step 2: after first explicit halant before base
+                let p = start + 1
+                while p < base && !is_halant(buf.infos[p]) { p += 1 }
+                if p < base && is_halant(buf.infos[p]) {
+                    if p + 1 < base && is_joiner(buf.infos[p + 1]) { p += 1 }
+                    new_reph_pos = p
+                    found_reph = true
+                }
+
+                // Step 3: AfterMain
+                if !found_reph && icfg.reph_pos == bloodbuzz.indic_table.POS_AFTER_MAIN {
+                    let p2 = base
+                    while p2 + 1 < end && buf.infos[p2 + 1].position <= bloodbuzz.indic_table.POS_AFTER_MAIN {
+                        p2 += 1
+                    }
+                    if p2 < end {
+                        new_reph_pos = p2
+                        found_reph = true
+                    }
+                }
+
+                // Step 4: AfterSub
+                if !found_reph && icfg.reph_pos == bloodbuzz.indic_table.POS_AFTER_SUB {
+                    let p2 = base
+                    while p2 + 1 < end {
+                        let np = buf.infos[p2 + 1].position
+                        if np == bloodbuzz.indic_table.POS_POST_C ||
+                           np == bloodbuzz.indic_table.POS_AFTER_POST ||
+                           np == bloodbuzz.indic_table.POS_SMVD {
+                            break
+                        }
+                        p2 += 1
+                    }
+                    if p2 < end {
+                        new_reph_pos = p2
+                        found_reph = true
+                    }
+                }
+            }
+
+            if !found_reph {
+                // Step 5: explicit halant before base
+                let p = start + 1
+                while p < base && !is_halant(buf.infos[p]) { p += 1 }
+                if p < base && is_halant(buf.infos[p]) {
+                    if p + 1 < base && is_joiner(buf.infos[p + 1]) { p += 1 }
+                    new_reph_pos = p
+                    found_reph = true
+                }
+            }
+
+            if !found_reph {
+                // Step 6: end of syllable before SMVD
+                let p = end - 1
+                while p > start && buf.infos[p].position == bloodbuzz.indic_table.POS_SMVD {
+                    p -= 1
+                }
+                if is_halant(buf.infos[p]) && base + 1 < p {
+                    let lim = p
+                    for k in (base + 1)..lim {
+                        let c = buf.infos[k].category
+                        if c == bloodbuzz.indic_table.OT_M || c == bloodbuzz.indic_table.OT_MPst {
+                            p -= 1
+                        }
+                    }
+                }
+                new_reph_pos = p
+            }
+
+            bloodbuzz.buffer.merge_clusters(mut buf, start, new_reph_pos + 1)
+            bloodbuzz.buffer.rotate_left(mut buf, start, new_reph_pos + 1, 1)
+            if start < base && base <= new_reph_pos { base -= 1 }
+        }
+    }
+
+    // Reorder pre-base-reordering Ra (pref)
+    if try_pref && base + 1 < end {
+        for i in (base + 1)..end {
+            if (buf.infos[i].mask & MASK_PREF) != 0 {
+                if ligated_and_didnt_multiply(buf.infos[i]) {
+                    let new_pos = base
+                    if iso_script != mlym && iso_script != taml {
+                        while new_pos > start {
+                            let inf = buf.infos[new_pos - 1]
+                            let is_stop = !inf.is_ligated &&
+                                (inf.category == bloodbuzz.indic_table.OT_M ||
+                                 inf.category == bloodbuzz.indic_table.OT_MPst ||
+                                 inf.category == bloodbuzz.indic_table.OT_H)
+                            if is_stop { break }
+                            new_pos -= 1
+                        }
+                    }
+                    if new_pos > start && is_halant(buf.infos[new_pos - 1]) {
+                        if new_pos < end && is_joiner(buf.infos[new_pos]) {
+                            new_pos += 1
+                        }
+                    }
+                    let old_pos = i
+                    bloodbuzz.buffer.merge_clusters(mut buf, new_pos, old_pos + 1)
+                    bloodbuzz.buffer.rotate_right(mut buf, new_pos, old_pos + 1, 1)
+                    if new_pos <= base && base < old_pos { base += 1 }
+                }
+                break
+            }
+        }
+    }
+
+    // Apply 'init' to Left Matra if it's at a word start
+    if buf.infos[start].position == bloodbuzz.indic_table.POS_PRE_M {
+        let prev_gc = if start != 0 {
+            bloodbuzz.unicode.general_category(buf.infos[start - 1].codepoint)
+        } else if cfg.has_pre_context {
+            bloodbuzz.unicode.general_category(cfg.pre_context_last_cp)
+        } else {
+            bloodbuzz.unicode.GC_SPACE_SEPARATOR
+        }
+        let is_word_cont = prev_gc >= bloodbuzz.unicode.GC_FORMAT && prev_gc <= bloodbuzz.unicode.GC_NON_SPACING_MARK
+        if !is_word_cont {
+            buf.infos[start].mask = buf.infos[start].mask | MASK_INIT
+        }
+    }
+}
+
+/// Apply Indic OpenType GSUB shaping (matches HarfRust `ot::shaper::indic`).
+pub fn apply_gsub_indic(
+    font_data: [u8],
+    face_index: u32,
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    cfg: bloodbuzz.options.ShapeConfig,
+    vc: bloodbuzz.var.VarCoords,
+    mut buf: bloodbuzz.buffer.Buffer,
+    iso_script: u32,
+) {
+    let icfg = config_for_script(iso_script)
+
+    // Setup masks (categories & positions)
+    for i in 0..buf.infos.len() {
+        let cp_info = bloodbuzz.indic_table.get_categories(buf.infos[i].codepoint)
+        buf.infos[i].category = cp_info.cat
+        buf.infos[i].position = cp_info.pos
+        buf.infos[i].mask = 0
+    }
+
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let empty_bytes: Vec<u8> = []
+    let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_bytes.view_of() }
+    let gdef_info = if gdef_opt.is_some() { bloodbuzz.ot.parse_gdef(gdef) } else { bloodbuzz.ot.GdefInfo {} }
+
+    let gsub_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'))
+    let has_gsub = gsub_opt.is_some()
+    let gsub: [u8] = if gsub_opt is .Some(gs) { gs } else { empty_bytes.view_of() }
+
+    let script_off: u64 = 0
+    let fl_off: u64 = 0
+    let ll_off: u64 = 0
+    let chosen_tag: u32 = 0
+    let valid_gsub = false
+    if has_gsub {
+        if bloodbuzz.reader.read_u16(gsub, 4) is .Some(sl_rel) {
+            if bloodbuzz.reader.read_u16(gsub, 6) is .Some(fl_rel) {
+                if bloodbuzz.reader.read_u16(gsub, 8) is .Some(ll_rel) {
+                    if bloodbuzz.ot.select_script_for_iso(gsub, sl_rel.to_u64(), iso_script) is .Some(ch) {
+                        chosen_tag = ch.tag
+                        script_off = ch.off
+                        fl_off = fl_rel.to_u64()
+                        ll_off = ll_rel.to_u64()
+                        valid_gsub = true
+                    }
+                }
+            }
+        }
+    }
+
+    let is_old_spec = icfg.has_old_spec && (!valid_gsub || (chosen_tag & 0xFF) != 0x32u32)
+    let zero_context = !is_old_spec && iso_script != bloodbuzz.reader.tag('M', 'l', 'y', 'm')
+
+    // Stage 0: rvrn
+    if valid_gsub {
+        let f_rvrn: Vec<bloodbuzz.ot.StageFeature> = [
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'v', 'r', 'n'), req_mask: 0 },
+        ]
+        bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_rvrn.view_of(), false, false, false, mut buf)
+    }
+
+    // Pause: setup_syllables
+    bloodbuzz.indic_machine.find_syllables_indic(mut buf)
+    let s: u64 = 0
+    while s < buf.infos.len() {
+        let e = bloodbuzz.buffer.next_syllable(buf, s)
+        bloodbuzz.syllabic.record_syllable_cut(mut buf, s, e)
+        s = e
+    }
+
+    // Stage 1: locl, ccmp (per_syllable)
+    if valid_gsub {
+        let f_locl: Vec<bloodbuzz.ot.StageFeature> = [
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('l', 'o', 'c', 'l'), req_mask: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'c', 'm', 'p'), req_mask: 0 },
+        ]
+        bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_locl.view_of(), true, false, false, mut buf)
+    }
+
+    // Pause: initial_reordering
+    let virama_gid_opt: Option<u32> = if icfg.virama != 0 { bloodbuzz.cmap.map_nominal(cmap, sel, icfg.virama) } else { .None }
+    if valid_gsub && virama_gid_opt is .Some(vgid) {
+        for i in 0..buf.infos.len() {
+            if buf.infos[i].position == bloodbuzz.indic_table.POS_BASE_C {
+                buf.infos[i].position = consonant_position_from_ot(
+                    gsub, ll_off, script_off, fl_off, gdef, cfg, vc,
+                    buf.infos[i].glyph_id, vgid, zero_context,
+                )
+            }
+        }
+    }
+
+    let _ = bloodbuzz.syllabic.insert_dotted_circles(
+        cmap, sel, cfg, mut buf,
+        bloodbuzz.indic_machine.SYL_BROKEN,
+        bloodbuzz.indic_table.OT_DOTTEDCIRCLE,
+        true, bloodbuzz.indic_table.OT_Repha,
+        true, bloodbuzz.indic_table.POS_END,
+        true, bloodbuzz.indic_table.OT_Ra, bloodbuzz.indic_table.OT_H,
+    )
+
+    let has_rphf = valid_gsub && bloodbuzz.ot.has_exact_script_feature(
+        font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), chosen_tag, cfg, bloodbuzz.reader.tag('r', 'p', 'h', 'f')
+    )
+    let has_pref = valid_gsub && bloodbuzz.ot.has_exact_script_feature(
+        font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), chosen_tag, cfg, bloodbuzz.reader.tag('p', 'r', 'e', 'f')
+    )
+    let rphf_lookups: Vec<u16> = if has_rphf {
+        bloodbuzz.ot.resolve_feature_lookup_list(gsub, script_off, fl_off, gdef, cfg, vc, bloodbuzz.reader.tag('r', 'p', 'h', 'f'))
+    } else {
+        []
+    }
+    let rphf_digest = if has_rphf && !rphf_lookups.is_empty() {
+        bloodbuzz.ot.build_gsub_lookups_digest(gsub, ll_off, rphf_lookups.view_of())
+    } else {
+        bloodbuzz.ot.BufDigest {}
+    }
+    let pref_lookups: Vec<u16> = if has_pref {
+        bloodbuzz.ot.resolve_feature_lookup_list(gsub, script_off, fl_off, gdef, cfg, vc, bloodbuzz.reader.tag('p', 'r', 'e', 'f'))
+    } else {
+        []
+    }
+
+    let rphf_digest = if has_rphf && !rphf_lookups.is_empty() {
+        bloodbuzz.ot.build_gsub_lookups_digest(gsub, ll_off, rphf_lookups.view_of())
+    } else {
+        bloodbuzz.ot.BufDigest {}
+    }
+
+    let st: u64 = 0
+    while st < buf.infos.len() {
+        let en = bloodbuzz.buffer.next_syllable(buf, st)
+        bloodbuzz.syllabic.record_syllable_cut(mut buf, st, en)
+        let stype = buf.infos[st].syllable & 0x0F
+        if stype == bloodbuzz.indic_machine.SYL_CONSONANT ||
+           stype == bloodbuzz.indic_machine.SYL_VOWEL ||
+           stype == bloodbuzz.indic_machine.SYL_BROKEN ||
+           stype == bloodbuzz.indic_machine.SYL_STANDALONE {
+            initial_reordering_consonant_syllable(
+                gsub, ll_off, rphf_lookups.view_of(), rphf_digest, pref_lookups.view_of(),
+                icfg, iso_script, is_old_spec, zero_context, has_rphf, has_pref,
+                st, en, mut buf,
+            )
+        }
+        st = en
+    }
+
+    // Stages 2..12: 11 basic features ONE AT A TIME (per_syllable, manual_joiners)
+    if valid_gsub {
+        let basic_feats: [bloodbuzz.ot.StageFeature; 11] = [
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('n', 'u', 'k', 't'), req_mask: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'k', 'h', 'n'), req_mask: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'p', 'h', 'f'), req_mask: MASK_RPHF },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'k', 'r', 'f'), req_mask: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 'r', 'e', 'f'), req_mask: MASK_PREF },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('b', 'l', 'w', 'f'), req_mask: MASK_BLWF },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'b', 'v', 'f'), req_mask: MASK_ABVF },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('h', 'a', 'l', 'f'), req_mask: MASK_HALF, keep_mask_on_user: true },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 's', 't', 'f'), req_mask: MASK_PSTF },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('v', 'a', 't', 'u'), req_mask: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'j', 'c', 't'), req_mask: 0 },
+        ]
+        for bi in 0..11u64 {
+            let one: Vec<bloodbuzz.ot.StageFeature> = [basic_feats[bi]]
+            bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, one.view_of(), true, true, true, mut buf)
+        }
+    }
+
+    // Pause: final_reordering
+    let fs: u64 = 0
+    while fs < buf.infos.len() {
+        let fe = bloodbuzz.buffer.next_syllable(buf, fs)
+        final_reordering_syllable(cfg, icfg, iso_script, has_pref, virama_gid_opt, fs, fe, mut buf)
+        fs = fe
+    }
+
+    // Stage 13: init, pres, abvs, blws, psts, haln (per_syllable=true) + common/user features (per_syllable=false)
+    if valid_gsub {
+        let f_other: Vec<bloodbuzz.ot.StageFeature> = [
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('i', 'n', 'i', 't'), req_mask: MASK_INIT, per_syllable_override: 1 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 'r', 'e', 's'), req_mask: 0, per_syllable_override: 1 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'b', 'v', 's'), req_mask: 0, per_syllable_override: 1 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('b', 'l', 'w', 's'), req_mask: 0, per_syllable_override: 1 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 's', 't', 's'), req_mask: 0, per_syllable_override: 1 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('h', 'a', 'l', 'n'), req_mask: 0, per_syllable_override: 1 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'l', 'i', 'g'), req_mask: 0, per_syllable_override: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'a', 'l', 't'), req_mask: 0, per_syllable_override: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'l', 'i', 'g'), req_mask: 0, per_syllable_override: 0 },
+            bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'c', 'l', 't'), req_mask: 0, per_syllable_override: 0 },
+        ]
+        for u in 0..cfg.features.len() {
+            if cfg.features[u].value != 0 {
+                let ut = cfg.features[u].tag
+                // Do not re-run features that already belong to earlier stages
+                let already = ut == bloodbuzz.reader.tag('r', 'v', 'r', 'n') ||
+                    ut == bloodbuzz.reader.tag('l', 'o', 'c', 'l') ||
+                    ut == bloodbuzz.reader.tag('c', 'c', 'm', 'p') ||
+                    ut == bloodbuzz.reader.tag('n', 'u', 'k', 't') ||
+                    ut == bloodbuzz.reader.tag('a', 'k', 'h', 'n') ||
+                    ut == bloodbuzz.reader.tag('r', 'p', 'h', 'f') ||
+                    ut == bloodbuzz.reader.tag('r', 'k', 'r', 'f') ||
+                    ut == bloodbuzz.reader.tag('p', 'r', 'e', 'f') ||
+                    ut == bloodbuzz.reader.tag('b', 'l', 'w', 'f') ||
+                    ut == bloodbuzz.reader.tag('a', 'b', 'v', 'f') ||
+                    ut == bloodbuzz.reader.tag('h', 'a', 'l', 'f') ||
+                    ut == bloodbuzz.reader.tag('p', 's', 't', 'f') ||
+                    ut == bloodbuzz.reader.tag('v', 'a', 't', 'u') ||
+                    ut == bloodbuzz.reader.tag('c', 'j', 'c', 't')
+                if !already {
+                    f_other.push(bloodbuzz.ot.StageFeature { tag: ut, req_mask: 0, per_syllable_override: 0 })
+                }
+            }
+        }
+        bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_other.view_of(), true, true, true, mut buf)
+    }
+
+    bloodbuzz.syllabic.clear_syllables(mut buf)
+}
+
+/// Precomputed Indic GSUB shaping plan (zero per-word FeatureList/Map/lookup allocations!).
+pub struct IndicPlanCache {
+    pub valid: bool = false
+    pub valid_gsub: bool = false
+    pub ll_off: u64 = 0
+    pub is_old_spec: bool = false
+    pub zero_context: bool = false
+    pub has_rphf: bool = false
+    pub has_pref: bool = false
+    pub virama_gid_opt: Option<u32> = .None
+    pub icfg: IndicConfig = IndicConfig {}
+    pub rphf_lookups: Vec<u16> = []
+    pub rphf_digest: bloodbuzz.ot.BufDigest = bloodbuzz.ot.BufDigest {}
+    pub pref_lookups: Vec<u16> = []
+    pub blwf_vatu_lookups: Vec<u16> = []
+    pub pstf_pref_lookups: Vec<u16> = []
+    /// Lazy `gid -> consonant position` cache (`0xFF` = uncomputed).
+    pub cons_pos: Vec<u8> = []
+    pub stage_rvrn: bloodbuzz.ot.MaskedStagePlan = bloodbuzz.ot.MaskedStagePlan {}
+    pub stage_locl_ccmp: bloodbuzz.ot.MaskedStagePlan = bloodbuzz.ot.MaskedStagePlan {}
+    pub basic_stages: Vec<bloodbuzz.ot.MaskedStagePlan> = []
+    pub stage_other: bloodbuzz.ot.MaskedStagePlan = bloodbuzz.ot.MaskedStagePlan {}
+}
+
+/// Compile an `IndicPlanCache` once per `(font, options, script, dir)`.
+pub fn build_indic_plan(
+    font_data: [u8],
+    face_index: u32,
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    cfg: bloodbuzz.options.ShapeConfig,
+    vc: bloodbuzz.var.VarCoords,
+    iso_script: u32,
+    num_glyphs: u16,
+) -> IndicPlanCache {
+    let icfg = config_for_script(iso_script)
+    let virama_gid_opt: Option<u32> = if icfg.virama != 0 {
+        bloodbuzz.cmap.map_nominal(cmap, sel, icfg.virama)
+    } else {
+        .None
+    }
+
+    let empty_bytes: Vec<u8> = []
+    let gsub_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'))
+    let has_gsub = gsub_opt.is_some()
+    let gsub: [u8] = if gsub_opt is .Some(gs) { gs } else { empty_bytes.view_of() }
+
+    let script_off: u64 = 0
+    let fl_off: u64 = 0
+    let ll_off: u64 = 0
+    let chosen_tag: u32 = 0
+    let valid_gsub = false
+    if has_gsub {
+        if bloodbuzz.reader.read_u16(gsub, 4) is .Some(sl_rel) {
+            if bloodbuzz.reader.read_u16(gsub, 6) is .Some(fl_rel) {
+                if bloodbuzz.reader.read_u16(gsub, 8) is .Some(ll_rel) {
+                    if bloodbuzz.ot.select_script_for_iso(gsub, sl_rel.to_u64(), iso_script) is .Some(ch) {
+                        chosen_tag = ch.tag
+                        script_off = ch.off
+                        fl_off = fl_rel.to_u64()
+                        ll_off = ll_rel.to_u64()
+                        valid_gsub = true
+                    }
+                }
+            }
+        }
+    }
+
+    let is_old_spec = icfg.has_old_spec && (!valid_gsub || (chosen_tag & 0xFF) != 0x32u32)
+    let zero_context = !is_old_spec && iso_script != bloodbuzz.reader.tag('M', 'l', 'y', 'm')
+
+    if !valid_gsub {
+        return IndicPlanCache {
+            valid: true,
+            valid_gsub: false,
+            is_old_spec: is_old_spec,
+            zero_context: zero_context,
+            virama_gid_opt: virama_gid_opt,
+            icfg: icfg,
+        }
+    }
+
+    let has_rphf = bloodbuzz.ot.has_exact_script_feature(
+        font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), chosen_tag, cfg, bloodbuzz.reader.tag('r', 'p', 'h', 'f')
+    )
+    let has_pref = bloodbuzz.ot.has_exact_script_feature(
+        font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), chosen_tag, cfg, bloodbuzz.reader.tag('p', 'r', 'e', 'f')
+    )
+    let rphf_lookups: Vec<u16> = if has_rphf {
+        bloodbuzz.ot.resolve_feature_lookup_list(gsub, script_off, fl_off, gdef, cfg, vc, bloodbuzz.reader.tag('r', 'p', 'h', 'f'))
+    } else {
+        []
+    }
+    let rphf_digest = if has_rphf && !rphf_lookups.is_empty() {
+        bloodbuzz.ot.build_gsub_lookups_digest(gsub, ll_off, rphf_lookups.view_of())
+    } else {
+        bloodbuzz.ot.BufDigest {}
+    }
+    let pref_lookups = bloodbuzz.ot.resolve_feature_lookup_list(gsub, script_off, fl_off, gdef, cfg, vc, bloodbuzz.reader.tag('p', 'r', 'e', 'f'))
+    let blwf_vatu_lookups = bloodbuzz.ot.resolve_feature_lookup_list(gsub, script_off, fl_off, gdef, cfg, vc, bloodbuzz.reader.tag('b', 'l', 'w', 'f'))
+    let vatu_l = bloodbuzz.ot.resolve_feature_lookup_list(gsub, script_off, fl_off, gdef, cfg, vc, bloodbuzz.reader.tag('v', 'a', 't', 'u'))
+    for vi in 0..vatu_l.len() { blwf_vatu_lookups.push(vatu_l[vi]) }
+    let pstf_pref_lookups = bloodbuzz.ot.resolve_feature_lookup_list(gsub, script_off, fl_off, gdef, cfg, vc, bloodbuzz.reader.tag('p', 's', 't', 'f'))
+    for pi in 0..pref_lookups.len() { pstf_pref_lookups.push(pref_lookups[pi]) }
+
+    let cpos: Vec<u8> = if num_glyphs > 0 && num_glyphs <= 16384 {
+        let v: Vec<u8> = Vec.with_capacity(num_glyphs.to_u64())
+        for _ in 0..num_glyphs.to_u64() { v.push(0xFFu8) }
+        move v
+    } else {
+        []
+    }
+
+    let f_rvrn: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'v', 'r', 'n'), req_mask: 0 },
+    ]
+    let st_rvrn = bloodbuzz.ot.build_masked_stage_plan(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_rvrn.view_of(), false, false, false)
+
+    let f_locl: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('l', 'o', 'c', 'l'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'c', 'm', 'p'), req_mask: 0 },
+    ]
+    let st_locl = bloodbuzz.ot.build_masked_stage_plan(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_locl.view_of(), true, false, false)
+
+    let basic_feats: [bloodbuzz.ot.StageFeature; 11] = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('n', 'u', 'k', 't'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'k', 'h', 'n'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'p', 'h', 'f'), req_mask: MASK_RPHF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'k', 'r', 'f'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 'r', 'e', 'f'), req_mask: MASK_PREF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('b', 'l', 'w', 'f'), req_mask: MASK_BLWF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'b', 'v', 'f'), req_mask: MASK_ABVF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('h', 'a', 'l', 'f'), req_mask: MASK_HALF, keep_mask_on_user: true },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 's', 't', 'f'), req_mask: MASK_PSTF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('v', 'a', 't', 'u'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'j', 'c', 't'), req_mask: 0 },
+    ]
+    let basics: Vec<bloodbuzz.ot.MaskedStagePlan> = Vec.with_capacity(11)
+    for bi in 0..11u64 {
+        let one: Vec<bloodbuzz.ot.StageFeature> = [basic_feats[bi]]
+        basics.push(bloodbuzz.ot.build_masked_stage_plan(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, one.view_of(), true, true, true))
+    }
+
+    let f_other: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('i', 'n', 'i', 't'), req_mask: MASK_INIT, per_syllable_override: 1 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 'r', 'e', 's'), req_mask: 0, per_syllable_override: 1 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'b', 'v', 's'), req_mask: 0, per_syllable_override: 1 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('b', 'l', 'w', 's'), req_mask: 0, per_syllable_override: 1 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 's', 't', 's'), req_mask: 0, per_syllable_override: 1 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('h', 'a', 'l', 'n'), req_mask: 0, per_syllable_override: 1 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'l', 'i', 'g'), req_mask: 0, per_syllable_override: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'a', 'l', 't'), req_mask: 0, per_syllable_override: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'l', 'i', 'g'), req_mask: 0, per_syllable_override: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'c', 'l', 't'), req_mask: 0, per_syllable_override: 0 },
+    ]
+    for u in 0..cfg.features.len() {
+        if cfg.features[u].value != 0 {
+            let ut = cfg.features[u].tag
+            let already = ut == bloodbuzz.reader.tag('r', 'v', 'r', 'n') ||
+                ut == bloodbuzz.reader.tag('l', 'o', 'c', 'l') ||
+                ut == bloodbuzz.reader.tag('c', 'c', 'm', 'p') ||
+                ut == bloodbuzz.reader.tag('n', 'u', 'k', 't') ||
+                ut == bloodbuzz.reader.tag('a', 'k', 'h', 'n') ||
+                ut == bloodbuzz.reader.tag('r', 'p', 'h', 'f') ||
+                ut == bloodbuzz.reader.tag('r', 'k', 'r', 'f') ||
+                ut == bloodbuzz.reader.tag('p', 'r', 'e', 'f') ||
+                ut == bloodbuzz.reader.tag('b', 'l', 'w', 'f') ||
+                ut == bloodbuzz.reader.tag('a', 'b', 'v', 'f') ||
+                ut == bloodbuzz.reader.tag('h', 'a', 'l', 'f') ||
+                ut == bloodbuzz.reader.tag('p', 's', 't', 'f') ||
+                ut == bloodbuzz.reader.tag('v', 'a', 't', 'u') ||
+                ut == bloodbuzz.reader.tag('c', 'j', 'c', 't')
+            if !already {
+                f_other.push(bloodbuzz.ot.StageFeature { tag: ut, req_mask: 0, per_syllable_override: 0 })
+            }
+        }
+    }
+    let st_other = bloodbuzz.ot.build_masked_stage_plan(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_other.view_of(), true, true, true)
+
+    IndicPlanCache {
+        valid: true,
+        valid_gsub: true,
+        ll_off: ll_off,
+        is_old_spec: is_old_spec,
+        zero_context: zero_context,
+        has_rphf: has_rphf,
+        has_pref: has_pref,
+        virama_gid_opt: virama_gid_opt,
+        icfg: icfg,
+        rphf_lookups: move rphf_lookups,
+        rphf_digest: rphf_digest,
+        pref_lookups: move pref_lookups,
+        blwf_vatu_lookups: move blwf_vatu_lookups,
+        pstf_pref_lookups: move pstf_pref_lookups,
+        cons_pos: move cpos,
+        stage_rvrn: move st_rvrn,
+        stage_locl_ccmp: move st_locl,
+        basic_stages: move basics,
+        stage_other: move st_other,
+    }
+}
+
+/// Execute Indic OpenType GSUB shaping using a precompiled `IndicPlanCache` (zero per-word allocations!).
+@overflow(wrap)
+pub fn apply_gsub_indic_with_plan(
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    gsub: [u8],
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    gdef_map: [u8],
+    cfg: bloodbuzz.options.ShapeConfig,
+    iso_script: u32,
+    mut plan: IndicPlanCache,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    // Setup masks (categories & positions)
+    for i in 0..buf.infos.len() {
+        let cp_info = bloodbuzz.indic_table.get_categories(buf.infos[i].codepoint)
+        buf.infos[i].category = cp_info.cat
+        buf.infos[i].position = cp_info.pos
+        buf.infos[i].mask = 0
+    }
+
+    bloodbuzz.ot.populate_gdef_classes_fast(gdef, gdef_info, gdef_map, mut buf)
+    let digest = bloodbuzz.ot.build_buf_digest(buf.infos.view_of())
+
+    // Stage 0: rvrn
+    if plan.valid_gsub {
+        if bloodbuzz.ot.apply_masked_stage_plan(gsub, plan.ll_off, gdef, gdef_info, gdef_map, plan.stage_rvrn, mut digest, mut buf) {
+            digest = bloodbuzz.ot.build_buf_digest(buf.infos.view_of())
+        }
+    }
+
+    // Pause: setup_syllables
+    bloodbuzz.indic_machine.find_syllables_indic(mut buf)
+    let s: u64 = 0
+    while s < buf.infos.len() {
+        let e = bloodbuzz.buffer.next_syllable(buf, s)
+        bloodbuzz.syllabic.record_syllable_cut(mut buf, s, e)
+        s = e
+    }
+
+    // Stage 1: locl, ccmp
+    if plan.valid_gsub {
+        if bloodbuzz.ot.apply_masked_stage_plan(gsub, plan.ll_off, gdef, gdef_info, gdef_map, plan.stage_locl_ccmp, mut digest, mut buf) {
+            digest = bloodbuzz.ot.build_buf_digest(buf.infos.view_of())
+        }
+    }
+
+    // Pause: initial_reordering
+    if plan.valid_gsub && plan.virama_gid_opt is .Some(vgid) {
+        let cpos_len = plan.cons_pos.len()
+        for i in 0..buf.infos.len() {
+            if buf.infos[i].position == bloodbuzz.indic_table.POS_BASE_C {
+                let g = buf.infos[i].glyph_id
+                let g_u = g.to_u64()
+                if g_u < cpos_len {
+                    let cached = plan.cons_pos[g_u]
+                    if cached != 0xFFu8 {
+                        buf.infos[i].position = cached
+                        continue
+                    }
+                }
+                let vc_pair: [u32; 2] = [vgid, g]
+                let cv_pair: [u32; 2] = [g, vgid]
+                let pos_val: u8 = if bloodbuzz.ot.would_apply_lookups(gsub, plan.ll_off, plan.blwf_vatu_lookups.view_of(), vc_pair, plan.zero_context) ||
+                                     bloodbuzz.ot.would_apply_lookups(gsub, plan.ll_off, plan.blwf_vatu_lookups.view_of(), cv_pair, plan.zero_context) {
+                    bloodbuzz.indic_table.POS_BELOW_C
+                } else if bloodbuzz.ot.would_apply_lookups(gsub, plan.ll_off, plan.pstf_pref_lookups.view_of(), vc_pair, plan.zero_context) ||
+                          bloodbuzz.ot.would_apply_lookups(gsub, plan.ll_off, plan.pstf_pref_lookups.view_of(), cv_pair, plan.zero_context) {
+                    bloodbuzz.indic_table.POS_POST_C
+                } else {
+                    bloodbuzz.indic_table.POS_BASE_C
+                }
+                if g_u < cpos_len {
+                    plan.cons_pos[g_u] = pos_val
+                }
+                buf.infos[i].position = pos_val
+            }
+        }
+    }
+
+    if bloodbuzz.syllabic.insert_dotted_circles(
+        cmap, sel, cfg, mut buf,
+        bloodbuzz.indic_machine.SYL_BROKEN,
+        bloodbuzz.indic_table.OT_DOTTEDCIRCLE,
+        true, bloodbuzz.indic_table.OT_Repha,
+        true, bloodbuzz.indic_table.POS_END,
+        true, bloodbuzz.indic_table.OT_Ra, bloodbuzz.indic_table.OT_H,
+    ) {
+        bloodbuzz.ot.populate_gdef_classes_fast(gdef, gdef_info, gdef_map, mut buf)
+        digest = bloodbuzz.ot.build_buf_digest(buf.infos.view_of())
+    }
+
+    let st: u64 = 0
+    while st < buf.infos.len() {
+        let en = bloodbuzz.buffer.next_syllable(buf, st)
+        bloodbuzz.syllabic.record_syllable_cut(mut buf, st, en)
+        let stype = buf.infos[st].syllable & 0x0F
+        if stype == bloodbuzz.indic_machine.SYL_CONSONANT ||
+           stype == bloodbuzz.indic_machine.SYL_VOWEL ||
+           stype == bloodbuzz.indic_machine.SYL_BROKEN ||
+           stype == bloodbuzz.indic_machine.SYL_STANDALONE {
+            initial_reordering_consonant_syllable(
+                gsub, plan.ll_off, plan.rphf_lookups.view_of(), plan.rphf_digest, plan.pref_lookups.view_of(),
+                plan.icfg, iso_script, plan.is_old_spec, plan.zero_context, plan.has_rphf, plan.has_pref,
+                st, en, mut buf,
+            )
+        }
+        st = en
+    }
+
+    // Stages 2..12: 11 basic features one at a time
+    if plan.valid_gsub {
+        for bi in 0..plan.basic_stages.len() {
+            if bloodbuzz.ot.apply_masked_stage_plan(gsub, plan.ll_off, gdef, gdef_info, gdef_map, plan.basic_stages[bi], mut digest, mut buf) {
+                digest = bloodbuzz.ot.build_buf_digest(buf.infos.view_of())
+            }
+        }
+    }
+
+    // Pause: final_reordering
+    let fs: u64 = 0
+    while fs < buf.infos.len() {
+        let fe = bloodbuzz.buffer.next_syllable(buf, fs)
+        final_reordering_syllable(cfg, plan.icfg, iso_script, plan.has_pref, plan.virama_gid_opt, fs, fe, mut buf)
+        fs = fe
+    }
+
+    // Stage 13: remaining Indic + user features
+    if plan.valid_gsub {
+        let _ = bloodbuzz.ot.apply_masked_stage_plan(gsub, plan.ll_off, gdef, gdef_info, gdef_map, plan.stage_other, mut digest, mut buf)
+    }
+
+    bloodbuzz.syllabic.clear_syllables(mut buf)
+}

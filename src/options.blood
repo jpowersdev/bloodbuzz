@@ -1,0 +1,588 @@
+namespace bloodbuzz.options
+
+@derive(Copy, Eq)
+pub enum Direction {
+    Invalid
+    Ltr
+    Rtl
+    Ttb
+    Btt
+}
+
+@derive(Copy, Eq)
+pub struct FeatureSpec {
+    pub tag: u32
+    pub value: u32
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Copy, Eq)
+pub struct VariationSpec {
+    pub tag: u32
+    pub value: f64
+}
+
+pub struct ShapeConfig {
+    pub face_index: u32 = 0
+    pub direction: Direction = .Invalid
+    pub has_script: bool = false
+    pub script_tag: u32 = 0
+    pub has_language: bool = false
+    pub lang_tag: u32 = 0
+    pub lang_tag_alt: u32 = 0
+    pub raw_language: str = ""
+    pub has_font_ptem: bool = false
+    pub font_ptem: f64 = 0.0
+    pub has_font_size: bool = false
+    pub font_size_x: i32 = 0
+    pub font_size_y: i32 = 0
+    pub no_glyph_names: bool = false
+    pub no_clusters: bool = false
+    pub no_positions: bool = false
+    pub no_advances: bool = false
+    pub show_flags: bool = false
+    pub show_extents: bool = false
+    pub utf8_clusters: bool = false
+    pub cluster_level: u32 = 0
+    pub remove_default_ignorables: bool = false
+    pub preserve_default_ignorables: bool = false
+    pub bot: bool = false
+    pub eot: bool = false
+    pub has_pre_context: bool = false
+    pub pre_context_last_cp: u32 = 0
+    pub pre_context: Vec<u32> = []
+    pub post_context: Vec<u32> = []
+    pub unsafe_to_concat: bool = false
+    pub safe_to_insert_tatweel: bool = false
+    pub do_not_insert_dotted_circle: bool = false
+    pub has_not_found_glyph: bool = false
+    pub not_found_glyph: u32 = 0
+    pub has_not_found_vs_glyph: bool = false
+    pub not_found_vs_glyph: u32 = 0
+    pub features: Vec<FeatureSpec> = []
+    pub variations: Vec<VariationSpec> = []
+}
+
+/// Split an `hb-shape` options string into shell-like tokens (respecting single/double quotes).
+priv fn split_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let in_quote: u8 = 0
+    let has_token = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if in_quote != 0 {
+            if b == in_quote {
+                in_quote = 0
+            } else if b == '\\' && in_quote == '"' && i + 1 < s.len() {
+                i += 1
+                cur.push_byte(s.byte(i))
+            } else {
+                cur.push_byte(b)
+            }
+        } else if b == '"' || b == '\'' {
+            in_quote = b
+            has_token = true
+        } else if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            if has_token {
+                let tok = std.text.from_utf8_lossy(cur.view_of())
+                out.push(move tok)
+                cur.clear()
+                has_token = false
+            }
+        } else {
+            cur.push_byte(b)
+            has_token = true
+        }
+        i += 1
+    }
+    if has_token {
+        let tok = std.text.from_utf8_lossy(cur.view_of())
+        out.push(move tok)
+    }
+    out
+}
+
+priv fn parse_direction(v: str) -> Direction {
+    if v == "ltr" || v == "l" { return .Ltr }
+    if v == "rtl" || v == "r" { return .Rtl }
+    if v == "ttb" || v == "t" { return .Ttb }
+    if v == "btt" || v == "b" { return .Btt }
+    .Invalid
+}
+
+priv fn parse_font_size(v: str, mut cfg: ShapeConfig) {
+    let parts = v.split(",")
+    if parts.len() == 1 {
+        if (try std.num.parse_i64(parts[0])).ok() is .Some(n) {
+            cfg.has_font_size = true
+            cfg.font_size_x = n.to_i32()
+            cfg.font_size_y = n.to_i32()
+        }
+    } else if parts.len() >= 2 {
+        let rx = (try std.num.parse_i64(parts[0])).ok()
+        let ry = (try std.num.parse_i64(parts[1])).ok()
+        if rx is .Some(nx) && ry is .Some(ny) {
+            cfg.has_font_size = true
+            cfg.font_size_x = nx.to_i32()
+            cfg.font_size_y = ny.to_i32()
+        }
+    }
+}
+
+priv fn parse_feature_item(raw: str) -> Option<FeatureSpec> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let value: u32 = 1
+    let start: u32 = 0
+    let end: u32 = std.u32.MAX
+    let pos: u64 = 0
+
+    let first = s.byte(0)
+    if first == '+' {
+        value = 1
+        pos = 1
+    } else if first == '-' {
+        value = 0
+        pos = 1
+    }
+
+    // Read up to 4 tag characters until '[' or '=' or end
+    let tag_end = pos
+    while tag_end < s.len() {
+        let b = s.byte(tag_end)
+        if b == '[' || b == '=' { break }
+        tag_end += 1
+    }
+    let tag_len = tag_end - pos
+    if tag_len == 0 || tag_len > 4 { return .None }
+    let b0 = s.byte(pos)
+    let b1 = if tag_len > 1 { s.byte(pos + 1) } else { ' ' }
+    let b2 = if tag_len > 2 { s.byte(pos + 2) } else { ' ' }
+    let b3 = if tag_len > 3 { s.byte(pos + 3) } else { ' ' }
+    let ftag = bloodbuzz.reader.tag(b0, b1, b2, b3)
+
+    let cur = tag_end
+    // Optional [start:end] or [index]
+    if cur < s.len() && s.byte(cur) == '[' {
+        let close = cur + 1
+        while close < s.len() && s.byte(close) != ']' { close += 1 }
+        if close < s.len() {
+            let inner = s[cur + 1..close]
+            let colon = inner.find(":") catch { NotFound => inner.len() }
+            if colon == inner.len() {
+                if !inner.is_empty() {
+                    if (try std.num.parse_u64(inner)).ok() is .Some(idx) {
+                        start = idx.to_u32()
+                        end = idx.to_u32() + 1
+                    }
+                }
+            } else {
+                let left = inner[0..colon]
+                let right = inner[colon + 1..inner.len()]
+                if !left.is_empty() {
+                    if (try std.num.parse_u64(left)).ok() is .Some(v) { start = v.to_u32() }
+                }
+                if !right.is_empty() {
+                    if (try std.num.parse_u64(right)).ok() is .Some(v) { end = v.to_u32() }
+                }
+            }
+            cur = close + 1
+        }
+    }
+
+    // Optional =value
+    if cur < s.len() && s.byte(cur) == '=' {
+        let val_str = s[cur + 1..s.len()]
+        if val_str == "on" {
+            value = 1
+        } else if val_str == "off" {
+            value = 0
+        } else if (try std.num.parse_u64(val_str)).ok() is .Some(v) {
+            value = v.to_u32()
+        }
+    }
+
+    .Some(FeatureSpec { tag: ftag, value: value, start: start, end: end })
+}
+
+priv fn parse_features(v: str, mut cfg: ShapeConfig) {
+    let parts = v.split(",")
+    for i in 0..parts.len() {
+        if parse_feature_item(parts[i]) is .Some(f) {
+            cfg.features.push(f)
+        }
+    }
+}
+
+priv fn to_ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 'A' && ch <= 'Z' {
+            b.push_byte(ch + 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// Map a BCP-47 language tag (e.g. "zh-tw", "zh-hant-hk", "fa", "ja", "dv") to OpenType LangSys tag.
+priv fn language_to_ot_tag(raw: str) -> Option<u32> {
+    let s = to_ascii_lower(raw.trim()).replace("_", "-")
+    if s.is_empty() { return .None }
+    // Chinese variants (order matters: Hong Kong / Macau before Hant/Hans/generic zh)
+    if s == "zh-hk" || s == "zh-hant-hk" || s == "zh-mo" || s == "zh-hant-mo" || s == "yue" {
+        return .Some(bloodbuzz.reader.tag('Z', 'H', 'H', ' '))
+    }
+    if s == "zh-tw" || s == "zh-hant" || s.starts_with("zh-hant-") {
+        return .Some(bloodbuzz.reader.tag('Z', 'H', 'T', ' '))
+    }
+    if s == "zh" || s == "zh-cn" || s == "zh-sg" || s == "zh-hans" || s.starts_with("zh-hans-") {
+        return .Some(bloodbuzz.reader.tag('Z', 'H', 'S', ' '))
+    }
+    // Extract primary subtag before '-'
+    let dash = s.find("-") catch { NotFound => s.len() }
+    let lang = s[0..dash]
+    if lang == "ja" { return .Some(bloodbuzz.reader.tag('J', 'A', 'N', ' ')) }
+    if lang == "ko" { return .Some(bloodbuzz.reader.tag('K', 'O', 'R', ' ')) }
+    if lang == "fa" { return .Some(bloodbuzz.reader.tag('F', 'A', 'R', ' ')) }
+    if lang == "ar" { return .Some(bloodbuzz.reader.tag('A', 'R', 'A', ' ')) }
+    if lang == "ur" { return .Some(bloodbuzz.reader.tag('U', 'R', 'D', ' ')) }
+    if lang == "dv" { return .Some(bloodbuzz.reader.tag('D', 'I', 'V', ' ')) }
+    if lang == "tr" { return .Some(bloodbuzz.reader.tag('T', 'R', 'K', ' ')) }
+    if lang == "sr" { return .Some(bloodbuzz.reader.tag('S', 'R', 'B', ' ')) }
+    if lang == "bg" { return .Some(bloodbuzz.reader.tag('B', 'G', 'R', ' ')) }
+    if lang == "mk" { return .Some(bloodbuzz.reader.tag('M', 'K', 'D', ' ')) }
+    if lang == "ru" { return .Some(bloodbuzz.reader.tag('R', 'U', 'S', ' ')) }
+    if lang == "ro" { return .Some(bloodbuzz.reader.tag('R', 'O', 'M', ' ')) }
+    if lang == "nl" { return .Some(bloodbuzz.reader.tag('N', 'L', 'D', ' ')) }
+    if lang == "de" { return .Some(bloodbuzz.reader.tag('D', 'E', 'U', ' ')) }
+    if lang == "fr" { return .Some(bloodbuzz.reader.tag('F', 'R', 'A', ' ')) }
+    if lang == "en" { return .Some(bloodbuzz.reader.tag('E', 'N', 'G', ' ')) }
+    if lang == "pl" { return .Some(bloodbuzz.reader.tag('P', 'L', 'K', ' ')) }
+    if lang == "vi" { return .Some(bloodbuzz.reader.tag('V', 'I', 'T', ' ')) }
+    if lang == "az" { return .Some(bloodbuzz.reader.tag('A', 'Z', 'E', ' ')) }
+    if lang == "lt" { return .Some(bloodbuzz.reader.tag('L', 'T', 'H', ' ')) }
+    if lang == "hi" { return .Some(bloodbuzz.reader.tag('H', 'I', 'N', ' ')) }
+    if lang == "mr" { return .Some(bloodbuzz.reader.tag('M', 'A', 'R', ' ')) }
+    if lang == "ne" { return .Some(bloodbuzz.reader.tag('N', 'E', 'P', ' ')) }
+    if lang == "sa" { return .Some(bloodbuzz.reader.tag('S', 'A', 'N', ' ')) }
+    if lang == "sd" { return .Some(bloodbuzz.reader.tag('S', 'N', 'D', ' ')) }
+    if lang == "ks" { return .Some(bloodbuzz.reader.tag('K', 'S', 'H', ' ')) }
+    if lang == "ku" { return .Some(bloodbuzz.reader.tag('K', 'U', 'R', ' ')) }
+    if lang == "ps" { return .Some(bloodbuzz.reader.tag('P', 'A', 'S', ' ')) }
+    if lang == "he" { return .Some(bloodbuzz.reader.tag('I', 'W', 'R', ' ')) }
+    if lang == "yi" { return .Some(bloodbuzz.reader.tag('J', 'I', 'I', ' ')) }
+    if lang == "ca" { return .Some(bloodbuzz.reader.tag('C', 'A', 'T', ' ')) }
+    if lang == "cs" { return .Some(bloodbuzz.reader.tag('C', 'S', 'Y', ' ')) }
+    if lang == "el" { return .Some(bloodbuzz.reader.tag('E', 'L', 'L', ' ')) }
+    if lang == "hy" { return .Some(bloodbuzz.reader.tag('H', 'Y', 'E', '0')) }
+    if lang == "ka" { return .Some(bloodbuzz.reader.tag('K', 'A', 'T', ' ')) }
+    if lang == "kk" { return .Some(bloodbuzz.reader.tag('K', 'A', 'Z', ' ')) }
+    if lang == "tt" { return .Some(bloodbuzz.reader.tag('T', 'A', 'T', ' ')) }
+    if lang == "uk" { return .Some(bloodbuzz.reader.tag('U', 'K', 'R', ' ')) }
+    // Fallback: 3-letter ISO-639-3 uppercased + space
+    if lang.len() == 3 {
+        let c0 = lang.byte(0)
+        let c1 = lang.byte(1)
+        let c2 = lang.byte(2)
+        let u0 = if c0 >= 'a' && c0 <= 'z' { c0 - 32 } else { c0 }
+        let u1 = if c1 >= 'a' && c1 <= 'z' { c1 - 32 } else { c1 }
+        let u2 = if c2 >= 'a' && c2 <= 'z' { c2 - 32 } else { c2 }
+        return .Some(bloodbuzz.reader.tag(u0, u1, u2, ' '))
+    }
+    .None
+}
+
+/// Parse an ISO 15924 script string (e.g. "Latn", "Arab") to a 4-byte tag.
+priv fn parse_script_tag(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    if s.len() != 4 { return .None }
+    let b0 = s.byte(0)
+    let b1 = s.byte(1)
+    let b2 = s.byte(2)
+    let b3 = s.byte(3)
+    let c0 = if b0 >= 'a' && b0 <= 'z' { b0 - 32 } else { b0 }
+    let c1 = if b1 >= 'A' && b1 <= 'Z' { b1 + 32 } else { b1 }
+    let c2 = if b2 >= 'A' && b2 <= 'Z' { b2 + 32 } else { b2 }
+    let c3 = if b3 >= 'A' && b3 <= 'Z' { b3 + 32 } else { b3 }
+    .Some(bloodbuzz.reader.tag(c0, c1, c2, c3))
+}
+
+priv fn parse_variation_item(raw: str) -> Option<VariationSpec> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let eq = s.find("=") catch { NotFound => return .None }
+    let tag_s = s[0..eq].trim()
+    let val_s = s[eq + 1..s.len()].trim()
+    if tag_s.is_empty() || tag_s.len() > 4 { return .None }
+    let b0 = tag_s.byte(0)
+    let b1 = if tag_s.len() > 1 { tag_s.byte(1) } else { ' ' }
+    let b2 = if tag_s.len() > 2 { tag_s.byte(2) } else { ' ' }
+    let b3 = if tag_s.len() > 3 { tag_s.byte(3) } else { ' ' }
+    let vtag = bloodbuzz.reader.tag(b0, b1, b2, b3)
+    let parse_s = if val_s.starts_with(".") {
+        "0${val_s}"
+    } else if val_s.starts_with("-.") {
+        let rest = val_s[1..val_s.len()]
+        "-0${rest}"
+    } else if val_s.starts_with("+.") {
+        let rest = val_s[1..val_s.len()]
+        "0${rest}"
+    } else {
+        val_s
+    }
+    let .Some(val) = (try std.num.parse_f64(parse_s)).ok() else { return .None }
+    .Some(VariationSpec { tag: vtag, value: val })
+}
+
+priv fn parse_variations(v: str, mut cfg: ShapeConfig) {
+    // Comma- or space-separated list of axis=value
+    let normalized = v.replace(" ", ",")
+    let parts = normalized.split(",")
+    for i in 0..parts.len() {
+        if parse_variation_item(parts[i]) is .Some(vs) {
+            cfg.variations.push(vs)
+        }
+    }
+}
+
+priv fn parse_unicode_list(v: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n = v.len()
+    let p: u64 = 0
+    while p < n {
+        while p < n {
+            let b = v.byte(p)
+            if b == ',' || b == ' ' || b == ';' || b == '\t' { p += 1 } else { break }
+        }
+        if p >= n { break }
+        if p + 1 < n && (v.byte(p) == 'U' || v.byte(p) == 'u') && v.byte(p + 1) == '+' {
+            p += 2
+        } else if p + 1 < n && v.byte(p) == '0' && (v.byte(p + 1) == 'x' || v.byte(p + 1) == 'X') {
+            p += 2
+        }
+        let cp: u32 = 0
+        let digits: u64 = 0
+        while p < n {
+            let b = v.byte(p)
+            if b >= '0' && b <= '9' { cp = (cp << 4) | (b - '0').to_u32(); digits += 1 }
+            else if b >= 'a' && b <= 'f' { cp = (cp << 4) | (b - 'a' + 10).to_u32(); digits += 1 }
+            else if b >= 'A' && b <= 'F' { cp = (cp << 4) | (b - 'A' + 10).to_u32(); digits += 1 }
+            else { break }
+            p += 1
+        }
+        if digits > 0 { out.push(cp) }
+        while p < n {
+            let b = v.byte(p)
+            if b == ',' || b == ' ' || b == ';' || b == '\t' { break }
+            p += 1
+        }
+    }
+    out
+}
+
+priv fn decode_utf8_list(v: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n = v.len()
+    let p: u64 = 0
+    while p < n {
+        let b0 = v.byte(p).to_u32()
+        if b0 < 0x80 {
+            out.push(b0)
+            p += 1
+        } else if (b0 & 0xE0) == 0xC0 && p + 1 < n {
+            out.push(((b0 & 0x1F) << 6) | (v.byte(p + 1).to_u32() & 0x3F))
+            p += 2
+        } else if (b0 & 0xF0) == 0xE0 && p + 2 < n {
+            out.push(((b0 & 0x0F) << 12) | ((v.byte(p + 1).to_u32() & 0x3F) << 6) | (v.byte(p + 2).to_u32() & 0x3F))
+            p += 3
+        } else if (b0 & 0xF8) == 0xF0 && p + 3 < n {
+            out.push(((b0 & 0x07) << 18) | ((v.byte(p + 1).to_u32() & 0x3F) << 12) | ((v.byte(p + 2).to_u32() & 0x3F) << 6) | (v.byte(p + 3).to_u32() & 0x3F))
+            p += 4
+        } else {
+            p += 1
+        }
+    }
+    out
+}
+
+/// Parse an `hb-shape` options string into a `ShapeConfig`.
+pub fn parse_options(opts_str: str) -> ShapeConfig {
+    let cfg = ShapeConfig {}
+    if opts_str.is_empty() { return cfg }
+    let toks = split_tokens(opts_str)
+    let i: u64 = 0
+    while i < toks.len() {
+        let tok = toks[i]
+        let key = tok
+        let val = ""
+        let has_val = false
+        let eq = tok.find("=") catch { NotFound => tok.len() }
+        if eq < tok.len() {
+            key = tok[0..eq]
+            val = tok[eq + 1..tok.len()]
+            has_val = true
+        }
+
+        if key == "--no-glyph-names" {
+            cfg.no_glyph_names = true
+        } else if key == "--no-clusters" {
+            cfg.no_clusters = true
+        } else if key == "--no-positions" {
+            cfg.no_positions = true
+        } else if key == "--no-advances" {
+            cfg.no_advances = true
+        } else if key == "--ned" {
+            cfg.no_clusters = true
+            cfg.no_advances = true
+        } else if key == "--show-flags" {
+            cfg.show_flags = true
+        } else if key == "--show-extents" {
+            cfg.show_extents = true
+        } else if key == "--utf8-clusters" {
+            cfg.utf8_clusters = true
+        } else if key == "--remove-default-ignorables" {
+            cfg.remove_default_ignorables = true
+        } else if key == "--preserve-default-ignorables" {
+            cfg.preserve_default_ignorables = true
+        } else if key == "--bot" {
+            cfg.bot = true
+        } else if key == "--eot" {
+            cfg.eot = true
+        } else if key == "--unsafe-to-concat" {
+            cfg.unsafe_to_concat = true
+        } else if key == "--safe-to-insert-tatweel" {
+            cfg.safe_to_insert_tatweel = true
+        } else if key == "--no-dotted-circle" || key == "--donot-insert-dotted-circle" || key == "--do-not-insert-dotted-circle" {
+            cfg.do_not_insert_dotted_circle = true
+        } else if key == "--direction" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            cfg.direction = parse_direction(v)
+        } else if key == "--font-size" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            parse_font_size(v, mut cfg)
+        } else if key == "--features" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            parse_features(v, mut cfg)
+        } else if key == "--face-index" || key == "-y" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            if (try std.num.parse_u64(v)).ok() is .Some(n) { cfg.face_index = n.to_u32() }
+        } else if key == "--cluster-level" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            if (try std.num.parse_u64(v)).ok() is .Some(n) { cfg.cluster_level = n.to_u32() }
+        } else if key == "--not-found-glyph" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            if (try std.num.parse_u64(v)).ok() is .Some(n) {
+                cfg.has_not_found_glyph = true
+                cfg.not_found_glyph = n.to_u32()
+            }
+        } else if key == "--not-found-variation-selector-glyph" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            if (try std.num.parse_u64(v)).ok() is .Some(n) {
+                cfg.has_not_found_vs_glyph = true
+                cfg.not_found_vs_glyph = n.to_u32()
+            }
+        } else if key == "--script" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            if parse_script_tag(v) is .Some(st) {
+                cfg.has_script = true
+                cfg.script_tag = st
+            }
+        } else if key == "--language" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            let trimmed = v.trim()
+            if !trimmed.is_empty() {
+                cfg.raw_language = to_ascii_lower(trimmed).replace("_", "-")
+            }
+            if language_to_ot_tag(v) is .Some(lt) {
+                cfg.has_language = true
+                cfg.lang_tag = lt
+                if lt == bloodbuzz.reader.tag('D', 'I', 'V', ' ') {
+                    cfg.lang_tag_alt = bloodbuzz.reader.tag('D', 'H', 'V', ' ')
+                }
+            }
+        } else if key == "--font-ptem" || key == "--ptem" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            let vs = v.trim()
+            let parse_s = if vs.starts_with(".") {
+                "0${vs}"
+            } else if vs.starts_with("-.") {
+                let rest = vs[1..vs.len()]
+                "-0${rest}"
+            } else if vs.starts_with("+.") {
+                let rest = vs[1..vs.len()]
+                "0${rest}"
+            } else {
+                vs
+            }
+            if (try std.num.parse_f64(parse_s)).ok() is .Some(pt) {
+                cfg.has_font_ptem = true
+                cfg.font_ptem = pt
+            }
+        } else if key == "--unicodes-before" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            let cps = parse_unicode_list(v)
+            if !cps.is_empty() {
+                cfg.has_pre_context = true
+                cfg.pre_context_last_cp = cps[cps.len() - 1]
+                cfg.pre_context = []
+                let k = cps.len()
+                let cnt: u64 = 0
+                while k > 0 && cnt < 5 {
+                    k -= 1
+                    cfg.pre_context.push(cps[k])
+                    cnt += 1
+                }
+            }
+        } else if key == "--text-before" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            let cps = decode_utf8_list(v)
+            if !cps.is_empty() {
+                cfg.has_pre_context = true
+                cfg.pre_context_last_cp = cps[cps.len() - 1]
+                cfg.pre_context = []
+                let k = cps.len()
+                let cnt: u64 = 0
+                while k > 0 && cnt < 5 {
+                    k -= 1
+                    cfg.pre_context.push(cps[k])
+                    cnt += 1
+                }
+            }
+        } else if key == "--unicodes-after" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            let cps = parse_unicode_list(v)
+            if !cps.is_empty() {
+                cfg.post_context = []
+                let cnt: u64 = 0
+                while cnt < cps.len() && cnt < 5 {
+                    cfg.post_context.push(cps[cnt])
+                    cnt += 1
+                }
+            }
+        } else if key == "--text-after" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            let cps = decode_utf8_list(v)
+            if !cps.is_empty() {
+                cfg.post_context = []
+                let cnt: u64 = 0
+                while cnt < cps.len() && cnt < 5 {
+                    cfg.post_context.push(cps[cnt])
+                    cnt += 1
+                }
+            }
+        } else if key == "--variations" {
+            let v = if has_val { val } else if i + 1 < toks.len() { i += 1; toks[i] } else { "" }
+            parse_variations(v, mut cfg)
+        } else if key == "--font-funcs" || key == "--shapers" {
+            if !has_val && i + 1 < toks.len() { i += 1 }
+        }
+        i += 1
+    }
+    cfg
+}

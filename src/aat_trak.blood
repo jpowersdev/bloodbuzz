@@ -1,0 +1,132 @@
+namespace bloodbuzz.aat_trak
+
+/// Read 16.16 signed Fixed at `off` as f64.
+priv fn read_fixed(data: [u8], off: u64) -> Option<f64> {
+    let .Some(v) = bloodbuzz.reader.read_i32(data, off) else { return .None }
+    .Some(v.to_f64() / 65536.0)
+}
+
+/// Interpolate a single TrackTableEntry's per-size tracking value at `ptem`.
+priv fn entry_value(trak: [u8], val_off: u64, size_off: u64, n_sizes: u64, ptem: f64) -> f64 {
+    if n_sizes == 0 { return 0.0 }
+    if size_off + n_sizes * 4 > trak.len() || val_off + n_sizes * 2 > trak.len() {
+        return 0.0
+    }
+    for i in 0..n_sizes {
+        let size_pt = read_fixed(trak, size_off + i * 4) ?? 0.0
+        if size_pt >= ptem {
+            if i == 0 {
+                return (bloodbuzz.reader.read_i16(trak, val_off) ?? 0).to_f64()
+            }
+            let s0 = read_fixed(trak, size_off + (i - 1) * 4) ?? 0.0
+            let s1 = size_pt
+            let v0 = (bloodbuzz.reader.read_i16(trak, val_off + (i - 1) * 2) ?? 0).to_f64()
+            let v1 = (bloodbuzz.reader.read_i16(trak, val_off + i * 2) ?? 0).to_f64()
+            let diff = s1 - s0
+            let abs_diff = if diff < 0.0 { -diff } else { diff }
+            if abs_diff < 0.00000011920929 {
+                return (v0 + v1) * 0.5
+            }
+            let t = (ptem - s0) / diff
+            return v0 + t * (v1 - v0)
+        }
+    }
+    (bloodbuzz.reader.read_i16(trak, val_off + (n_sizes - 1) * 2) ?? 0).to_f64()
+}
+
+/// Compute tracking value in font units from a TrackData subtable at `td_off`.
+priv fn get_tracking(trak: [u8], td_off: u64, ptem: f64, track: f64) -> f64 {
+    if td_off == 0 || td_off + 8 > trak.len() { return 0.0 }
+    let .Some(n_tracks_u16) = bloodbuzz.reader.read_u16(trak, td_off) else { return 0.0 }
+    let .Some(n_sizes_u16) = bloodbuzz.reader.read_u16(trak, td_off + 2) else { return 0.0 }
+    let .Some(size_off_u32) = bloodbuzz.reader.read_u32(trak, td_off + 4) else { return 0.0 }
+    let n_tracks = n_tracks_u16.to_u64()
+    let n_sizes = n_sizes_u16.to_u64()
+    let size_off = size_off_u32.to_u64()
+    if n_tracks == 0 || n_sizes == 0 { return 0.0 }
+    let entries_off = td_off + 8
+    if entries_off + n_tracks * 8 > trak.len() { return 0.0 }
+
+    if n_tracks == 1 {
+        let .Some(voff) = bloodbuzz.reader.read_u16(trak, entries_off + 6) else { return 0.0 }
+        return entry_value(trak, voff.to_u64(), size_off, n_sizes, ptem)
+    }
+
+    let i: u64 = 0
+    let j: u64 = n_tracks - 1
+    while i + 1 < n_tracks {
+        let t = read_fixed(trak, entries_off + (i + 1) * 8) ?? 0.0
+        if t <= track { i += 1 } else { break }
+    }
+    while j > 0 {
+        let t = read_fixed(trak, entries_off + (j - 1) * 8) ?? 0.0
+        if t >= track { j -= 1 } else { break }
+    }
+
+    if i == j {
+        let .Some(voff) = bloodbuzz.reader.read_u16(trak, entries_off + i * 8 + 6) else { return 0.0 }
+        return entry_value(trak, voff.to_u64(), size_off, n_sizes, ptem)
+    }
+
+    let t0 = read_fixed(trak, entries_off + i * 8) ?? 0.0
+    let t1 = read_fixed(trak, entries_off + j * 8) ?? 0.0
+    let voff_i = (bloodbuzz.reader.read_u16(trak, entries_off + i * 8 + 6) ?? 0).to_u64()
+    let voff_j = (bloodbuzz.reader.read_u16(trak, entries_off + j * 8 + 6) ?? 0).to_u64()
+    let a = entry_value(trak, voff_i, size_off, n_sizes, ptem)
+    let b = entry_value(trak, voff_j, size_off, n_sizes, ptem)
+    if t0 == t1 {
+        return (a + b) * 0.5
+    }
+    let interp = (track - t0) / (t1 - t0)
+    a + interp * (b - a)
+}
+
+/// Apply AAT `trak` table tracking adjustments (matching HarfRust `aat/trak.rs`).
+pub fn apply_trak(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    // Only apply `trak` for "modern fonts" (presence of `STAT` table), matching HarfBuzz/HarfRust
+    if bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('S', 'T', 'A', 'T')).is_none() {
+        return
+    }
+    let .Some(trak) = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('t', 'r', 'a', 'k')) else {
+        return
+    }
+    if trak.len() < 12 { return }
+    let .Some(horiz_off) = bloodbuzz.reader.read_u16(trak, 6) else { return }
+    let .Some(vert_off) = bloodbuzz.reader.read_u16(trak, 8) else { return }
+
+    let ptem = if cfg.has_font_ptem { cfg.font_ptem } else { 0.0 }
+    if ptem <= 0.0 { ptem = 12.0 }
+
+    let is_horiz = cfg.direction != .Ttb && cfg.direction != .Btt
+    let advance_to_add: i32 = if is_horiz {
+        if horiz_off == 0 { return }
+        bloodbuzz.metrics.scale_x_f(m, get_tracking(trak, horiz_off.to_u64(), ptem, 0.0))
+    } else {
+        if vert_off == 0 { return }
+        bloodbuzz.metrics.scale_y_f(m, get_tracking(trak, vert_off.to_u64(), ptem, 0.0))
+    }
+    if advance_to_add == 0 { return }
+
+    // foreach_grapheme: add tracking advance to the start glyph of each grapheme
+    let n = buf.infos.len()
+    let i: u64 = 0
+    while i < n {
+        if i < buf.pos.len() {
+            if is_horiz {
+                buf.pos[i].x_advance += advance_to_add
+            } else {
+                buf.pos[i].y_advance -= advance_to_add
+            }
+        }
+        i += 1
+        while i < n && buf.infos[i].is_continuation {
+            i += 1
+        }
+    }
+}

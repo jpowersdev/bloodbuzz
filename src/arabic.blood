@@ -1,0 +1,480 @@
+namespace bloodbuzz.arabic
+
+/// Arabic joining types (matching HarfRust `ArabicJoiningType`).
+pub const JT_U: u8 = 0
+pub const JT_L: u8 = 1
+pub const JT_R: u8 = 2
+pub const JT_D: u8 = 3
+pub const JT_ALAPH: u8 = 4
+pub const JT_DALATH_RISH: u8 = 5
+pub const JT_T: u8 = 6
+pub const JT_X: u8 = 7
+
+/// Arabic shaping actions (matching HarfRust `arabic_action`).
+pub const ACT_ISOL: u8 = 0
+pub const ACT_FINA: u8 = 1
+pub const ACT_FIN2: u8 = 2
+pub const ACT_FIN3: u8 = 3
+pub const ACT_MEDI: u8 = 4
+pub const ACT_MED2: u8 = 5
+pub const ACT_INIT: u8 = 6
+pub const ACT_NONE: u8 = 7
+pub const ACT_STCH_FIXED: u8 = 8
+pub const ACT_STCH_REPEATING: u8 = 9
+
+const ARABIC_JOINING_U8: [u8; 749] = [
+    0, 16,  2,  0,  0,  0,  3,  0,  4,  0,  0,  0,  0,  0,  0,  0,
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  5,  0,  0,  0,  0,  0,
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,  0, 96,135,  9,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0, 10,  0,  0,  0,  0,  0,
+    0,  0,  0,  8, 16, 24, 32, 40, 48,  0, 56,  0, 64, 72, 80,  0,
+    0,  0,  0, 88, 96,104,  0,  0,  0,  0,  0,112,120,  0,  0,  0,
+    0,  0,  0,  0,128,  0,  0,  0,  0,  0,  0,  0,  0,  0,136,  0,
+    0,144,  0,  0,  0,  0,  0,152,  0,  0,  0,  0,  0,  0,160,168,
+  176,184,192,  0,  0,200,208,  0,  0,  0,  0,  0,  0,  0,  0,216,
+  224,  0,  0,  0,  0,  0,  0,  0,  0,  8,  9,  0,  0, 10, 11, 12,
+    1,  1, 13,  0,  0,  0, 14, 15,  1,  1,  2,  2,  4,  1,  1,  1,
+    1, 16, 17, 18,  3,  0, 19,  0, 20,  0, 21, 22, 23,  1, 24,  0,
+    0,  0, 25,  1, 26,  1, 27, 28,  4,  0, 29,  1,  1,  1, 30,  0,
+   31, 32,  5, 33, 34, 35, 36,  2,  2, 37, 38,  6,  0,  1, 39, 40,
+    5,  1,  7,  0,  0, 41,  0,  0,  0, 42, 43,  0,  0,  1,  1,  1,
+    1,  1,  1,  1,  1,  1,  1,  1,  7, 44,  1,  1,  1,  1, 45,  0,
+    0,  0, 46,  0,  0,  0, 47,  0,  0,  0,  0,  0,  0, 48,  6,  0,
+    0,  1,  1,  1,  1,  1,  1, 49,  0, 50, 51, 52, 53, 54, 55,  0,
+    0, 56, 57, 58,  0,  0, 59,  0,  0, 60,  1,  1,  1, 61,  0,  0,
+    0, 62,  0,  0, 63, 64, 65,  0,  0,  0,  0,  0,  0,  0,  0, 66,
+    1, 67,  0, 68,  0,  0,  0, 69,  1, 70,  0,  0,  0,  0,  0, 71,
+   72, 73, 74,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    3,  0,  3,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1,  1,  1,  1,
+    1, 75, 76,  0,  0,  0,  0,  0,  0,119,119,119,119, 51, 51, 51,
+   51, 34, 34, 34, 34,119,119,  7,119, 34, 51, 51, 51, 35, 51, 51,
+   51,  0,119,119,119,115,119,119,119,  0,  0,  0,119,112,  7,119,
+  119,  3, 34, 34, 35, 35, 51, 51, 35, 34, 50, 51, 51, 50,115,119,
+  119,119,119,119, 51, 39, 34, 32, 34, 50, 35, 34, 34, 34, 34, 35,
+   35, 51, 34, 39,119,119,119,119, 34,119, 51,115, 55,119,119,119,
+  103,116, 51, 83, 37, 34, 51, 51, 50, 50, 53, 50, 83,119,119, 39,
+   51, 35, 34, 51, 51, 51, 35, 50, 51, 35, 35, 50, 51,119, 51, 51,
+   51, 51,115,119,119,119,115,119,119, 50, 51, 51, 34, 51, 51, 50,
+   34,114,119,119,119,  3, 51, 51, 32, 35,114,119,119, 34, 50, 51,
+    3, 48, 51, 51, 50, 51, 34,  2, 50, 35, 50, 51, 51,119,112,119,
+  119,119,119,119, 48,119,115,119,112,  0,  0, 96, 54,115,115,119,
+  119,119,119, 48,119,119,119,119,  7,119,119,119,  0, 51,  1,119,
+  119, 51, 51, 35, 32, 32,  2, 16, 34, 34, 50, 51, 19, 51, 51, 35,
+   51, 35,  0,114,119,119, 55, 51, 35, 35, 35, 34, 51, 35, 51, 50,
+   34, 35,119,119,119, 39, 34, 50,  3, 49, 51, 51, 51, 51, 50,119,
+  119,119, 50,115, 51, 23, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17,
+  113, 51, 35, 51, 51, 51, 51,  3,119, 55, 51,114,119, 51, 51, 34,
+   51, 51,119,119,119,  3, 51, 34,  2, 35, 50, 35, 51, 48, 34,  3,
+    0, 32, 19,119,119, 51, 51,119,119,119,103,119,119,
+]
+
+priv fn b4(off: u64, i: u64) -> u64 {
+    let b = ARABIC_JOINING_U8[off + (i >> 1)].to_u64()
+    (b >> ((i & 1) << 2)) & 15
+}
+
+pub fn joining_type(cp: u32) -> u8 {
+    let u = cp.to_u64()
+    let raw: u8 = if u < 125260 {
+        let i1 = b4(0, u >> 9)
+        let i2 = ARABIC_JOINING_U8[123 + (i1 << 3) + ((u >> 6) & 7)].to_u64()
+        let i3 = ARABIC_JOINING_U8[209 + i2 + ((u >> 3) & 7)].to_u64()
+        b4(441, (i3 << 3) + (u & 7)).to_u8()
+    } else {
+        JT_X
+    }
+    if raw != JT_X { return raw }
+    let gc = bloodbuzz.unicode.general_category(cp)
+    if gc == bloodbuzz.unicode.GC_NON_SPACING_MARK ||
+       gc == bloodbuzz.unicode.GC_ENCLOSING_MARK ||
+       gc == bloodbuzz.unicode.GC_FORMAT {
+        return JT_T
+    }
+    JT_U
+}
+
+/// Returns true if `iso_script` uses the Arabic joining shaper.
+pub fn uses_arabic_shaper(sc: u32) -> bool {
+    sc == bloodbuzz.reader.tag('A', 'r', 'a', 'b') ||
+    sc == bloodbuzz.reader.tag('S', 'y', 'r', 'c') ||
+    sc == bloodbuzz.reader.tag('M', 'o', 'n', 'g') ||
+    sc == bloodbuzz.reader.tag('N', 'k', 'o', 'o') ||
+    sc == bloodbuzz.reader.tag('M', 'a', 'n', 'd') ||
+    sc == bloodbuzz.reader.tag('P', 'h', 'a', 'g') ||
+    sc == bloodbuzz.reader.tag('M', 'a', 'n', 'i') ||
+    sc == bloodbuzz.reader.tag('P', 'h', 'l', 'p') ||
+    sc == bloodbuzz.reader.tag('A', 'd', 'l', 'm') ||
+    sc == bloodbuzz.reader.tag('R', 'o', 'h', 'g') ||
+    sc == bloodbuzz.reader.tag('S', 'o', 'g', 'd') ||
+    sc == bloodbuzz.reader.tag('O', 'u', 'g', 'r')
+}
+
+@derive(Copy, Eq)
+priv struct StateEntry {
+    pub prev_action: u8
+    pub cur_action: u8
+    pub next_state: u8
+}
+
+priv fn state_step(state: u8, jtype: u8) -> StateEntry {
+    // Rows: state 0..6, Cols: U(0), L(1), R(2), D(3), ALAPH(4), DALATH_RISH(5)
+    match state {
+        0 => match jtype {
+            1 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            2 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 1 },
+            3 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            4 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 1 },
+            5 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 6 },
+            _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+        },
+        1 => match jtype {
+            1 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            2 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 1 },
+            3 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            4 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_FIN2, next_state: 5 },
+            5 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 6 },
+            _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+        },
+        2 => match jtype {
+            1 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            2 => StateEntry { prev_action: ACT_INIT, cur_action: ACT_FINA, next_state: 1 },
+            3 => StateEntry { prev_action: ACT_INIT, cur_action: ACT_FINA, next_state: 3 },
+            4 => StateEntry { prev_action: ACT_INIT, cur_action: ACT_FINA, next_state: 4 },
+            5 => StateEntry { prev_action: ACT_INIT, cur_action: ACT_FINA, next_state: 6 },
+            _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+        },
+        3 => match jtype {
+            1 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            2 => StateEntry { prev_action: ACT_MEDI, cur_action: ACT_FINA, next_state: 1 },
+            3 => StateEntry { prev_action: ACT_MEDI, cur_action: ACT_FINA, next_state: 3 },
+            4 => StateEntry { prev_action: ACT_MEDI, cur_action: ACT_FINA, next_state: 4 },
+            5 => StateEntry { prev_action: ACT_MEDI, cur_action: ACT_FINA, next_state: 6 },
+            _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+        },
+        4 => match jtype {
+            1 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            2 => StateEntry { prev_action: ACT_MED2, cur_action: ACT_ISOL, next_state: 1 },
+            3 => StateEntry { prev_action: ACT_MED2, cur_action: ACT_ISOL, next_state: 2 },
+            4 => StateEntry { prev_action: ACT_MED2, cur_action: ACT_FIN2, next_state: 5 },
+            5 => StateEntry { prev_action: ACT_MED2, cur_action: ACT_ISOL, next_state: 6 },
+            _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+        },
+        5 => match jtype {
+            1 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            2 => StateEntry { prev_action: ACT_ISOL, cur_action: ACT_ISOL, next_state: 1 },
+            3 => StateEntry { prev_action: ACT_ISOL, cur_action: ACT_ISOL, next_state: 2 },
+            4 => StateEntry { prev_action: ACT_ISOL, cur_action: ACT_FIN2, next_state: 5 },
+            5 => StateEntry { prev_action: ACT_ISOL, cur_action: ACT_ISOL, next_state: 6 },
+            _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+        },
+        6 => match jtype {
+            1 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            2 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 1 },
+            3 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 2 },
+            4 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_FIN3, next_state: 5 },
+            5 => StateEntry { prev_action: ACT_NONE, cur_action: ACT_ISOL, next_state: 6 },
+            _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+        },
+        _ => StateEntry { prev_action: ACT_NONE, cur_action: ACT_NONE, next_state: 0 },
+    }
+}
+
+/// Compute per-glyph Arabic joining action (`isol`/`init`/`medi`/`fina`/etc.) in logical order,
+/// including `pre_context` and `post_context` (matching HarfRust `arabic::arabic_joining`).
+@overflow(wrap)
+pub fn compute_joining(cfg: bloodbuzz.options.ShapeConfig, mut buf: bloodbuzz.buffer.Buffer) {
+    let prev: u64 = 0
+    let has_prev = false
+    let state: u8 = 0
+    let need_fl = buf.produce_flags
+    let need_uc = buf.produce_unsafe_to_concat
+
+    // Check pre-context (stored closest-to-buffer first, matching HarfBuzz `context[0]`)
+    for pi in 0..cfg.pre_context.len() {
+        let jt = joining_type(cfg.pre_context[pi])
+        if jt == JT_T { continue }
+        state = state_step(state, jt).next_state
+        break
+    }
+
+    let n = buf.infos.len()
+    for i in 0..n {
+        let jt = joining_type(buf.infos[i].codepoint)
+        if jt == JT_T {
+            buf.infos[i].joining_action = ACT_NONE
+            continue
+        }
+        let e = state_step(state, jt)
+        if e.prev_action != ACT_NONE && has_prev {
+            buf.infos[prev].joining_action = e.prev_action
+            if need_fl { bloodbuzz.buffer.safe_to_insert_tatweel(mut buf, prev, i + 1) }
+        } else if need_uc {
+            if has_prev {
+                if jt >= JT_R || (state >= 2 && state <= 5) {
+                    bloodbuzz.buffer.unsafe_to_concat(mut buf, prev, i + 1)
+                }
+            } else {
+                if jt >= JT_R {
+                    bloodbuzz.buffer.unsafe_to_concat(mut buf, 0, i + 1)
+                }
+            }
+        }
+        buf.infos[i].joining_action = e.cur_action
+        prev = i
+        has_prev = true
+        state = e.next_state
+    }
+
+    // Check post-context (forward order, matching HarfBuzz `context[1]`)
+    for pi in 0..cfg.post_context.len() {
+        let jt = joining_type(cfg.post_context[pi])
+        if jt == JT_T { continue }
+        let e = state_step(state, jt)
+        if e.prev_action != ACT_NONE && has_prev {
+            buf.infos[prev].joining_action = e.prev_action
+            bloodbuzz.buffer.safe_to_insert_tatweel(mut buf, prev, buf.infos.len())
+        } else if state >= 2 && state <= 5 && has_prev {
+            bloodbuzz.buffer.unsafe_to_concat(mut buf, prev, buf.infos.len())
+        }
+        break
+    }
+}
+
+/// Copy joining action from base to Mongolian Free Variation Selectors (matching HarfRust).
+pub fn mongolian_variation_selectors(mut buf: bloodbuzz.buffer.Buffer) {
+    if buf.infos.len() < 2 { return }
+    let action = buf.infos[0].joining_action
+    for i in 1..buf.infos.len() {
+        let cp = buf.infos[i].codepoint
+        if (cp >= 0x180B && cp <= 0x180D) || cp == 0x180F {
+            buf.infos[i].joining_action = action
+        }
+        action = buf.infos[i].joining_action
+    }
+}
+
+/// Record `stch` multiplied glyphs for Syriac/Arabic stretching (matching HarfRust `arabic::record_stch`).
+pub fn record_stch(mut buf: bloodbuzz.buffer.Buffer) -> bool {
+    let has_stch = false
+    for i in 0..buf.infos.len() {
+        if buf.infos[i].is_multiplied {
+            let comp = bloodbuzz.buffer.get_lig_comp(buf.infos[i])
+            buf.infos[i].joining_action = if (comp & 1) != 0 { ACT_STCH_REPEATING } else { ACT_STCH_FIXED }
+            has_stch = true
+        }
+    }
+    has_stch
+}
+
+priv fn is_stch(act: u8) -> bool {
+    act == ACT_STCH_FIXED || act == ACT_STCH_REPEATING
+}
+
+priv fn is_word_category_cp(cp: u32) -> bool {
+    let gc = bloodbuzz.unicode.general_category(cp)
+    gc == bloodbuzz.unicode.GC_UNASSIGNED ||
+    gc == bloodbuzz.unicode.GC_PRIVATE_USE ||
+    gc == bloodbuzz.unicode.GC_MODIFIER_LETTER ||
+    gc == bloodbuzz.unicode.GC_OTHER_LETTER ||
+    gc == bloodbuzz.unicode.GC_SPACING_MARK ||
+    gc == bloodbuzz.unicode.GC_ENCLOSING_MARK ||
+    gc == bloodbuzz.unicode.GC_NON_SPACING_MARK ||
+    gc == bloodbuzz.unicode.GC_DECIMAL_NUMBER ||
+    gc == bloodbuzz.unicode.GC_LETTER_NUMBER ||
+    gc == bloodbuzz.unicode.GC_OTHER_NUMBER ||
+    gc == bloodbuzz.unicode.GC_CURRENCY_SYMBOL ||
+    gc == bloodbuzz.unicode.GC_MODIFIER_SYMBOL ||
+    gc == bloodbuzz.unicode.GC_MATH_SYMBOL ||
+    gc == bloodbuzz.unicode.GC_OTHER_SYMBOL
+}
+
+priv fn clamp_i64_i32(v: i64) -> i32 {
+    if v > 2147483647 { return 2147483647 }
+    if v < -2147483648 { return -2147483648 }
+    v.to_i32()
+}
+
+/// Apply Syriac/Arabic `stch` stretching post-positioning (matching HarfRust `arabic::apply_stch`).
+pub fn apply_stch(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    vc: bloodbuzz.var.VarCoords,
+    dir: bloodbuzz.options.Direction,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let any_stch = false
+    for i in 0..buf.infos.len() {
+        if is_stch(buf.infos[i].joining_action) { any_stch = true; break }
+    }
+    if !any_stch { return }
+
+    let rtl = (dir == .Rtl)
+    if !rtl {
+        bloodbuzz.buffer.reverse(mut buf)
+    }
+
+    let orig_len = buf.infos.len()
+    let tile_widths: Vec<i32> = Vec.with_capacity(orig_len)
+    for i in 0..orig_len {
+        if is_stch(buf.infos[i].joining_action) {
+            tile_widths.push(bloodbuzz.metrics.horizontal_advance_var(font_data, face_index, m, buf.infos[i].glyph_id, vc))
+        } else {
+            tile_widths.push(0)
+        }
+    }
+
+    let sign: i64 = if bloodbuzz.metrics.scale_x_unrounded(m, 1.0) < 0.0 { -1 } else { 1 }
+
+    // Build output in reverse (matching HarfRust's backward walk), then reverse back
+    let rev_infos: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(orig_len + 16)
+    let rev_pos: Vec<bloodbuzz.buffer.GlyphPosition> = Vec.with_capacity(orig_len + 16)
+
+    let i = orig_len
+    while i > 0 {
+        if !is_stch(buf.infos[i - 1].joining_action) {
+            i -= 1
+            rev_infos.push(buf.infos[i])
+            rev_pos.push(buf.pos[i])
+            continue
+        }
+
+        let w_total: i64 = 0
+        let w_fixed: i64 = 0
+        let w_repeating: i64 = 0
+        let n_fixed: i32 = 0
+        let n_repeating: i32 = 0
+
+        let end = i
+        while i > 0 && is_stch(buf.infos[i - 1].joining_action) {
+            i -= 1
+            let w = tile_widths[i].to_i64()
+            if buf.infos[i].joining_action == ACT_STCH_FIXED {
+                w_fixed += w
+                n_fixed += 1
+            } else {
+                w_repeating += w
+                n_repeating += 1
+            }
+        }
+
+        let start = i
+        let ctx = i
+        while ctx > 0 {
+            let info = buf.infos[ctx - 1]
+            if is_stch(info.joining_action) || !(info.is_default_ignorable || is_word_category_cp(info.codepoint)) {
+                break
+            }
+            ctx -= 1
+            w_total += buf.pos[ctx].x_advance.to_i64()
+        }
+
+        let n_copies: i32 = 0
+        let w_remaining: i32 = clamp_i64_i32(w_total - w_fixed)
+        let remaining = (w_total - w_fixed) * sign
+        let repeating = w_repeating * sign
+        if remaining > repeating && repeating > 0 {
+            n_copies = clamp_i64_i32(remaining / repeating - 1)
+        }
+
+        let extra_repeat_overlap: i32 = 0
+        let shortfall = remaining - repeating * (n_copies.to_i64() + 1)
+        if shortfall <= 0 {
+            w_remaining = clamp_i64_i32(-shortfall * sign)
+        }
+        if shortfall > 0 && n_repeating > 0 {
+            n_copies += 1
+            let excess = (n_copies.to_i64() + 1) * repeating - remaining
+            if excess > 0 {
+                extra_repeat_overlap = clamp_i64_i32(excess / (n_copies.to_i64() * n_repeating.to_i64()))
+                w_remaining = 0
+            }
+        }
+
+        let max_copies: i32 = 0
+        if n_repeating > 0 {
+            let base_g = n_fixed + n_repeating
+            if base_g < 256 {
+                max_copies = (256 - base_g) / n_repeating
+            }
+        }
+        if n_copies > max_copies { n_copies = max_copies }
+
+        let x_offset: i32 = w_remaining / 2
+        if !rtl { x_offset = -x_offset }
+
+        let k = end
+        while k > start {
+            k -= 1
+            let info = buf.infos[k]
+            let w = tile_widths[k]
+            let repeat: i32 = if info.joining_action == ACT_STCH_REPEATING { 1 + n_copies } else { 1 }
+            let pos = buf.pos[k]
+            pos.x_advance = 0
+            for rep_i in 0..repeat {
+                if rtl {
+                    x_offset = clamp_i64_i32(x_offset.to_i64() - w.to_i64())
+                    if rep_i > 0 {
+                        x_offset = clamp_i64_i32(x_offset.to_i64() + extra_repeat_overlap.to_i64())
+                    }
+                }
+                pos.x_offset = x_offset
+                rev_infos.push(info)
+                rev_pos.push(pos)
+                if !rtl {
+                    x_offset = clamp_i64_i32(x_offset.to_i64() + w.to_i64())
+                    if rep_i > 0 {
+                        x_offset = clamp_i64_i32(x_offset.to_i64() - extra_repeat_overlap.to_i64())
+                    }
+                }
+            }
+        }
+    }
+
+    // Reverse rev_infos / rev_pos into buf
+    let out_len = rev_infos.len()
+    let final_infos: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(out_len)
+    let final_pos: Vec<bloodbuzz.buffer.GlyphPosition> = Vec.with_capacity(out_len)
+    let ri = out_len
+    while ri > 0 {
+        ri -= 1
+        final_infos.push(rev_infos[ri])
+        final_pos.push(rev_pos[ri])
+    }
+    buf.infos = move final_infos
+    buf.pos = move final_pos
+
+    if !rtl {
+        bloodbuzz.buffer.reverse(mut buf)
+    }
+}
+
+/// Map an Arabic action code (0..6) to its 4-byte OpenType feature tag.
+pub fn action_feature_tag(action: u8) -> u32 {
+    match action {
+        0 => bloodbuzz.reader.tag('i', 's', 'o', 'l'),
+        1 => bloodbuzz.reader.tag('f', 'i', 'n', 'a'),
+        2 => bloodbuzz.reader.tag('f', 'i', 'n', '2'),
+        3 => bloodbuzz.reader.tag('f', 'i', 'n', '3'),
+        4 => bloodbuzz.reader.tag('m', 'e', 'd', 'i'),
+        5 => bloodbuzz.reader.tag('m', 'e', 'd', '2'),
+        6 => bloodbuzz.reader.tag('i', 'n', 'i', 't'),
+        _ => 0,
+    }
+}
+
+test "arabic joining heh + zwj" {
+    assert joining_type(0x0647) == JT_D
+    assert joining_type(0x200D) == JT_D
+    let buf = bloodbuzz.buffer.Buffer {}
+    buf.infos.push(bloodbuzz.buffer.GlyphInfo { codepoint: 0x0647 })
+    buf.infos.push(bloodbuzz.buffer.GlyphInfo { codepoint: 0x200D })
+    let cfg = bloodbuzz.options.ShapeConfig {}
+    compute_joining(cfg, mut buf)
+    assert buf.infos[0].joining_action == ACT_INIT
+    assert buf.infos[1].joining_action == ACT_FINA
+}

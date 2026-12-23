@@ -204,12 +204,39 @@ export class WasmRunner {
     }
     this.instance = await WebAssembly.instantiate(mod, imports);
     const ex = this.instance.exports;
-    for (const req of ["memory", "bb_alloc", "bb_free", "bb_shape"]) {
-      if (!ex[req]) {
-        throw new Error(`WASM module ${this.wasmPath} is missing required export "${req}" (see PROTOCOL.md)`);
-      }
+    if (typeof ex.__wasm_call_ctors === "function") {
+      ex.__wasm_call_ctors();
     }
-    this.outLenPtr = ex.bb_alloc(4);
+    if (!ex.memory) {
+      throw new Error(`WASM module ${this.wasmPath} is missing required export "memory"`);
+    }
+
+    // Support both Blood's zero-unsafe freestanding ABI (`blood_alloc`/`blood_free` + `bb_shape_into` / optional `bb_cache_*`)
+    // and the original PROTOCOL.md §2 ABI (`bb_alloc`/`bb_free` + `bb_shape`).
+    if (typeof ex.bb_shape_into === "function" && typeof ex.blood_alloc === "function" && typeof ex.blood_free === "function") {
+      this.mode = "blood";
+      this.alloc = (n) => ex.blood_alloc(n, 8) >>> 0;
+      this.free = (p, n) => ex.blood_free(p, n);
+      this.outCap = 64 * 1024;
+      this.outPtr = this.alloc(this.outCap);
+      if (
+        typeof ex.bb_cache_new === "function" &&
+        typeof ex.bb_shape_cached_into === "function" &&
+        typeof ex.bb_cache_free === "function"
+      ) {
+        this.cacheHandle = ex.bb_cache_new();
+      }
+    } else {
+      for (const req of ["bb_alloc", "bb_free", "bb_shape"]) {
+        if (!ex[req]) {
+          throw new Error(`WASM module ${this.wasmPath} is missing required export "${req}" (see PROTOCOL.md)`);
+        }
+      }
+      this.mode = "legacy";
+      this.alloc = (n) => ex.bb_alloc(n) >>> 0;
+      this.free = (p, n) => ex.bb_free(p, n);
+      this.outLenPtr = this.alloc(4);
+    }
   }
 
   _getFontBytes(absFont) {
@@ -231,22 +258,38 @@ export class WasmRunner {
       options: item.options,
     }));
 
-    const fontPtr = ex.bb_alloc(fontBytes.length);
-    const reqPtr = ex.bb_alloc(reqBytes.length);
+    const fontPtr = this.alloc(Math.max(1, fontBytes.length));
+    const reqPtr = this.alloc(Math.max(1, reqBytes.length));
     try {
       new Uint8Array(ex.memory.buffer, fontPtr, fontBytes.length).set(fontBytes);
       new Uint8Array(ex.memory.buffer, reqPtr, reqBytes.length).set(reqBytes);
 
-      const outPtr = ex.bb_shape(fontPtr, fontBytes.length, reqPtr, reqBytes.length, this.outLenPtr);
+      if (this.mode === "blood") {
+        const callShape = (cap) =>
+          this.cacheHandle != null
+            ? ex.bb_shape_cached_into(this.cacheHandle, fontPtr, fontBytes.length, reqPtr, reqBytes.length, this.outPtr, cap) >>> 0
+            : ex.bb_shape_into(fontPtr, fontBytes.length, reqPtr, reqBytes.length, this.outPtr, cap) >>> 0;
+        let outLen = callShape(this.outCap);
+        if (outLen > this.outCap) {
+          this.free(this.outPtr, this.outCap);
+          this.outCap = Math.max(outLen, this.outCap * 2);
+          this.outPtr = this.alloc(this.outCap);
+          outLen = callShape(this.outCap);
+        }
+        const outJson = this.decoder.decode(new Uint8Array(ex.memory.buffer, this.outPtr, outLen));
+        return JSON.parse(outJson);
+      }
+
+      const outPtr = ex.bb_shape(fontPtr, fontBytes.length, reqPtr, reqBytes.length, this.outLenPtr) >>> 0;
       const outLen = new DataView(ex.memory.buffer).getInt32(this.outLenPtr, true);
       const outJson = this.decoder.decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
-      ex.bb_free(outPtr, outLen);
+      this.free(outPtr, outLen);
       return JSON.parse(outJson);
     } catch (err) {
       return { id: item.id, ok: false, error: `WASM trap/error: ${err.message}` };
     } finally {
-      ex.bb_free(fontPtr, fontBytes.length);
-      ex.bb_free(reqPtr, reqBytes.length);
+      this.free(fontPtr, Math.max(1, fontBytes.length));
+      this.free(reqPtr, Math.max(1, reqBytes.length));
     }
   }
 
@@ -258,8 +301,17 @@ export class WasmRunner {
   }
 
   async close() {
-    if (this.instance && this.outLenPtr != null) {
-      try { this.instance.exports.bb_free(this.outLenPtr, 4); } catch {}
+    if (this.instance) {
+      if (this.cacheHandle != null) {
+        try { this.instance.exports.bb_cache_free(this.cacheHandle); } catch {}
+        this.cacheHandle = null;
+      }
+      if (this.outPtr != null) {
+        try { this.free(this.outPtr, this.outCap); } catch {}
+      }
+      if (this.outLenPtr != null) {
+        try { this.free(this.outLenPtr, 4); } catch {}
+      }
     }
     this.fontCache.clear();
   }

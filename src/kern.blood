@@ -1,0 +1,511 @@
+namespace bloodbuzz.kern
+
+/// Format 0 binary search pair lookup inside a `kern` subtable starting at `data_off`.
+priv fn lookup_format0(kern: [u8], data_off: u64, sub_end: u64, left: u32, right: u32) -> i32 {
+    if left > 0xFFFF || right > 0xFFFF { return 0 }
+    if data_off + 8 > sub_end { return 0 }
+    let .Some(n_pairs) = bloodbuzz.reader.read_u16(kern, data_off) else { return 0 }
+    let key: u32 = (left << 16) | right
+    let lo: u64 = 0
+    let hi: u64 = n_pairs.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let rec = data_off + 8 + mid * 6
+        if rec + 6 > sub_end { return 0 }
+        let .Some(pair) = bloodbuzz.reader.read_u32(kern, rec) else { return 0 }
+        if pair < key {
+            lo = mid + 1
+        } else if pair > key {
+            hi = mid
+        } else {
+            let .Some(val) = bloodbuzz.reader.read_i16(kern, rec + 4) else { return 0 }
+            return val.to_i32()
+        }
+    }
+    0
+}
+
+/// Format 2 class-table pair lookup inside a `kern` subtable (`sub_off` is start of subtable header, `data_off` is body).
+priv fn lookup_format2(kern: [u8], sub_off: u64, data_off: u64, sub_end: u64, left: u32, right: u32) -> i32 {
+    if left > 0xFFFF || right > 0xFFFF { return 0 }
+    if data_off + 8 > sub_end { return 0 }
+    let .Some(left_rel) = bloodbuzz.reader.read_u16(kern, data_off + 2) else { return 0 }
+    let .Some(right_rel) = bloodbuzz.reader.read_u16(kern, data_off + 4) else { return 0 }
+    let .Some(arr_rel) = bloodbuzz.reader.read_u16(kern, data_off + 6) else { return 0 }
+
+    let left_off = sub_off + left_rel.to_u64()
+    let right_off = sub_off + right_rel.to_u64()
+
+    let row_off: u64 = 0
+    if bloodbuzz.reader.read_u16(kern, left_off) is .Some(first_l) {
+        if bloodbuzz.reader.read_u16(kern, left_off + 2) is .Some(count_l) {
+            if left >= first_l.to_u32() && left < first_l.to_u32() + count_l.to_u32() {
+                row_off = (bloodbuzz.reader.read_u16(kern, left_off + 4 + (left - first_l.to_u32()).to_u64() * 2) ?? 0).to_u64()
+            }
+        }
+    }
+    let col_off: u64 = 0
+    if bloodbuzz.reader.read_u16(kern, right_off) is .Some(first_r) {
+        if bloodbuzz.reader.read_u16(kern, right_off + 2) is .Some(count_r) {
+            if right >= first_r.to_u32() && right < first_r.to_u32() + count_r.to_u32() {
+                col_off = (bloodbuzz.reader.read_u16(kern, right_off + 4 + (right - first_r.to_u32()).to_u64() * 2) ?? 0).to_u64()
+            }
+        }
+    }
+
+    if row_off < arr_rel.to_u64() { return 0 }
+    let val_off = sub_off + row_off + col_off
+    if val_off + 2 > sub_end { return 0 }
+    let .Some(v) = bloodbuzz.reader.read_i16(kern, val_off) else { return 0 }
+    v.to_i32()
+}
+
+/// Format 3 compact 2D class table lookup.
+priv fn lookup_format3(kern: [u8], data_off: u64, sub_end: u64, left: u32, right: u32) -> i32 {
+    if data_off + 6 > sub_end { return 0 }
+    let .Some(glyph_count) = bloodbuzz.reader.read_u16(kern, data_off) else { return 0 }
+    let .Some(val_count) = bloodbuzz.reader.read_u8(kern, data_off + 2) else { return 0 }
+    let .Some(left_count) = bloodbuzz.reader.read_u8(kern, data_off + 3) else { return 0 }
+    let .Some(right_count) = bloodbuzz.reader.read_u8(kern, data_off + 4) else { return 0 }
+    if left >= glyph_count.to_u32() || right >= glyph_count.to_u32() { return 0 }
+
+    let vals_off = data_off + 6
+    let lcls_off = vals_off + val_count.to_u64() * 2
+    let rcls_off = lcls_off + glyph_count.to_u64()
+    let idx_off = rcls_off + glyph_count.to_u64()
+
+    let .Some(lc) = bloodbuzz.reader.read_u8(kern, lcls_off + left.to_u64()) else { return 0 }
+    let .Some(rc) = bloodbuzz.reader.read_u8(kern, rcls_off + right.to_u64()) else { return 0 }
+    if lc >= left_count || rc >= right_count { return 0 }
+    let .Some(vi) = bloodbuzz.reader.read_u8(kern, idx_off + lc.to_u64() * right_count.to_u64() + rc.to_u64()) else { return 0 }
+    if vi >= val_count { return 0 }
+    let .Some(v) = bloodbuzz.reader.read_i16(kern, vals_off + vi.to_u64() * 2) else { return 0 }
+    v.to_i32()
+}
+
+/// Apply pair kerning value using HarfBuzz's exact split (or cross-stream attachment).
+pub fn apply_pair_kern_pub(
+    mut buf: bloodbuzz.buffer.Buffer,
+    i: u64,
+    j: u64,
+    raw_kern: i32,
+    is_horiz: bool,
+    cross_stream: bool,
+    m: bloodbuzz.metrics.FontMetrics,
+) -> bool {
+    if cross_stream && raw_kern == -32768 {
+        buf.pos[j].attach_type = 0
+        buf.pos[j].attach_chain = 0
+        if is_horiz {
+            buf.pos[j].y_offset = 0
+        } else {
+            buf.pos[j].x_offset = 0
+        }
+        return false
+    }
+    let scaled = if is_horiz != cross_stream {
+        bloodbuzz.metrics.scale_x(m, raw_kern)
+    } else {
+        bloodbuzz.metrics.scale_y(m, raw_kern)
+    }
+    if cross_stream {
+        if is_horiz {
+            buf.pos[j].y_offset = scaled
+        } else {
+            buf.pos[j].x_offset = scaled
+        }
+        return true
+    }
+    let kern1 = if scaled >= 0 { scaled / 2 } else { (scaled - 1) / 2 }
+    let kern2 = scaled - kern1
+    if is_horiz {
+        buf.pos[i].x_advance += kern1
+        buf.pos[j].x_advance += kern2
+        buf.pos[j].x_offset += kern2
+    } else {
+        buf.pos[i].y_advance -= kern1
+        buf.pos[j].y_advance -= kern2
+        buf.pos[j].y_offset -= kern2
+    }
+    false
+}
+
+priv fn kern_active_at(cfg: bloodbuzz.options.ShapeConfig, cluster: u32) -> bool {
+    let is_horiz = cfg.direction != .Ttb && cfg.direction != .Btt
+    let want_tag = if is_horiz {
+        bloodbuzz.reader.tag('k', 'e', 'r', 'n')
+    } else {
+        bloodbuzz.reader.tag('v', 'k', 'r', 'n')
+    }
+    let enabled = is_horiz
+    for i in 0..cfg.features.len() {
+        let uf = cfg.features[i]
+        if uf.tag == want_tag && cluster >= uf.start && cluster < uf.end {
+            enabled = (uf.value != 0)
+        }
+    }
+    enabled
+}
+
+/// Apply legacy `kern` Format 1 (AAT state-machine kerning, matching HarfRust `aat/kern.rs`).
+priv fn apply_kern_format1(
+    kern: [u8],
+    data_off: u64,
+    sub_end: u64,
+    is_horiz: bool,
+    cross_stream: bool,
+    m: bloodbuzz.metrics.FontMetrics,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let .Some(st) = bloodbuzz.aat_common.parse_legacy_state_table(kern, data_off, sub_end) else { return }
+    let stack: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    let depth: u64 = 0
+    let state: i32 = bloodbuzz.aat_common.START_OF_TEXT
+    let idx: u64 = 0
+    let max_ops: i32 = 65536
+    let use_x_scale = is_horiz != cross_stream
+
+    while max_ops > 0 {
+        let len = buf.infos.len()
+        let cls: u16 = if idx < len {
+            bloodbuzz.aat_common.legacy_class(kern, st, buf.infos[idx].glyph_id)
+        } else {
+            bloodbuzz.aat_common.CLASS_END_OF_TEXT
+        }
+        let .Some(entry) = bloodbuzz.aat_common.legacy_entry(kern, st, state, cls, 0) else { break }
+
+        // Granular safe-to-break check (HarfRust `aat/kern.rs:524-554`)
+        let is_act = (entry.flags & 0x3FFF) != 0
+        let has_adv = (entry.flags & 0x4000) == 0
+        if idx > 0 && idx < len {
+            let cond2 = (state == bloodbuzz.aat_common.START_OF_TEXT) ||
+                        (!has_adv && entry.new_state == bloodbuzz.aat_common.START_OF_TEXT)
+            if !cond2 {
+                if bloodbuzz.aat_common.legacy_entry(kern, st, bloodbuzz.aat_common.START_OF_TEXT, cls, 0) is .Some(e0) {
+                    if (e0.flags & 0x3FFF) == 0 && e0.new_state == entry.new_state && ((e0.flags & 0x4000) == 0) == has_adv {
+                        cond2 = true
+                    }
+                }
+            }
+            let cond3 = true
+            if bloodbuzz.aat_common.legacy_entry(kern, st, state, bloodbuzz.aat_common.CLASS_END_OF_TEXT, 0) is .Some(eeot) {
+                if (eeot.flags & 0x3FFF) != 0 { cond3 = false }
+            }
+            if is_act || !cond2 || !cond3 {
+                bloodbuzz.buffer.unsafe_to_break(mut buf, idx - 1, idx + 1)
+            }
+        }
+
+        if (entry.flags & 0x8000) != 0 {
+            if depth < 8 {
+                stack[depth] = idx
+                depth += 1
+            } else {
+                depth = 0
+            }
+        }
+
+        let val_off_rel = (entry.flags & 0x3FFF).to_u64()
+        if val_off_rel != 0 && depth != 0 {
+            let voff = data_off + val_off_rel
+            if voff + 2 <= sub_end {
+                let value = bloodbuzz.reader.read_i16(kern, voff) ?? 0
+                let last = false
+                while !last && depth != 0 {
+                    depth -= 1
+                    let gidx = stack[depth]
+                    let v = value.to_i32()
+                    voff += 2
+                    value = if voff + 2 <= sub_end { bloodbuzz.reader.read_i16(kern, voff) ?? 0 } else { 0 }
+                    if gidx >= len { continue }
+                    last = (v & 1) != 0
+                    let v_even = v & -2i32
+                    let scaled_v = if use_x_scale {
+                        bloodbuzz.metrics.scale_x(m, v_even)
+                    } else {
+                        bloodbuzz.metrics.scale_y(m, v_even)
+                    }
+                    if is_horiz {
+                        if cross_stream {
+                            if v_even == -32768 {
+                                buf.pos[gidx].attach_type = 0
+                                buf.pos[gidx].attach_chain = 0
+                                buf.pos[gidx].y_offset = 0
+                            } else if buf.pos[gidx].attach_type != 0 {
+                                buf.pos[gidx].y_offset += scaled_v
+                                buf.has_gpos_attachment = true
+                            }
+                        } else if kern_active_at(cfg, buf.infos[gidx].cluster) {
+                            buf.pos[gidx].x_advance += scaled_v
+                            buf.pos[gidx].x_offset += scaled_v
+                        }
+                    } else {
+                        if cross_stream {
+                            if v_even == -32768 {
+                                buf.pos[gidx].attach_type = 0
+                                buf.pos[gidx].attach_chain = 0
+                                buf.pos[gidx].x_offset = 0
+                            } else if buf.pos[gidx].attach_type != 0 {
+                                buf.pos[gidx].x_offset += scaled_v
+                                buf.has_gpos_attachment = true
+                            }
+                        } else if kern_active_at(cfg, buf.infos[gidx].cluster) {
+                            buf.pos[gidx].y_advance -= scaled_v
+                            buf.pos[gidx].y_offset -= scaled_v
+                        }
+                    }
+                }
+            } else {
+                depth = 0
+            }
+        }
+
+        state = entry.new_state
+        if idx >= len { break }
+        if (entry.flags & 0x4000) == 0 {
+            idx += 1
+        } else {
+            max_ops -= 1
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct KernInfo {
+    pub has_kern: bool = false
+    pub has_machine: bool = false
+    pub has_cross: bool = false
+}
+
+/// Inspect `kern` table subtables (for `planner.rs` `has_kerning` / `has_machine_kerning` / `has_cross_kerning`).
+pub fn inspect_kern(font_data: [u8], face_index: u32) -> KernInfo {
+    let info = KernInfo {}
+    let .Some(kern) = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('k', 'e', 'r', 'n')) else {
+        return info
+    }
+    let .Some(ver16) = bloodbuzz.reader.read_u16(kern, 0) else { return info }
+    let is_apple = false
+    let n_tables: u64 = 0
+    let pos: u64 = 0
+    if ver16 == 0 {
+        let .Some(nt) = bloodbuzz.reader.read_u16(kern, 2) else { return info }
+        n_tables = nt.to_u64()
+        pos = 4
+    } else if ver16 == 1 {
+        let .Some(ver_lo) = bloodbuzz.reader.read_u16(kern, 2) else { return info }
+        if ver_lo != 0 { return info }
+        let .Some(nt) = bloodbuzz.reader.read_u32(kern, 4) else { return info }
+        is_apple = true
+        n_tables = nt.to_u64()
+        pos = 8
+    } else {
+        return info
+    }
+    if n_tables > bloodbuzz.aat_common.MAX_SUBTABLES.to_u64() { return info }
+    info.has_kern = true
+
+    for ti in 0..n_tables {
+        let sub_off = pos
+        let sub_len: u64 = 0
+        let fmt: u8 = 0
+        let cross = false
+        if !is_apple {
+            let .Some(len16) = bloodbuzz.reader.read_u16(kern, sub_off + 2) else { break }
+            let .Some(cov) = bloodbuzz.reader.read_u16(kern, sub_off + 4) else { break }
+            sub_len = if ti + 1 == n_tables { kern.len() - sub_off } else { len16.to_u64() }
+            if sub_len < 6 { break }
+            cross = (cov & 0x0004) != 0
+            fmt = (cov >> 8).to_u8()
+        } else {
+            let .Some(len32) = bloodbuzz.reader.read_u32(kern, sub_off) else { break }
+            let .Some(cov) = bloodbuzz.reader.read_u16(kern, sub_off + 4) else { break }
+            sub_len = len32.to_u64()
+            if sub_len < 8 { break }
+            cross = (cov & 0x4000) != 0
+            fmt = (cov & 0x00FF).to_u8()
+        }
+        if fmt == 1 { info.has_machine = true }
+        if cross { info.has_cross = true }
+        pos = sub_off + sub_len
+    }
+    info
+}
+
+/// Apply legacy TrueType/OpenType/Apple `kern` table (buffer in LOGICAL order, matching `aat/kern.rs`).
+pub fn apply_kern(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    cfg: bloodbuzz.options.ShapeConfig,
+    apply_gpos: bool,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let is_horiz = cfg.direction != .Ttb && cfg.direction != .Btt
+    let is_backward = cfg.direction == .Rtl || cfg.direction == .Btt
+    let want_tag = if is_horiz {
+        bloodbuzz.reader.tag('k', 'e', 'r', 'n')
+    } else {
+        bloodbuzz.reader.tag('v', 'k', 'r', 'n')
+    }
+    let requested_kerning = is_horiz
+    for u in 0..cfg.features.len() {
+        let uf = cfg.features[u]
+        if uf.tag == want_tag {
+            if uf.start == 0 && uf.end == std.u32.MAX {
+                requested_kerning = (uf.value != 0)
+            } else if uf.value != 0 {
+                requested_kerning = true
+            }
+        }
+    }
+
+    let .Some(kern) = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('k', 'e', 'r', 'n')) else {
+        return
+    }
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let empty_bytes: Vec<u8> = []
+    let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_bytes.view_of() }
+    let gdef_info = if gdef_opt.is_some() { bloodbuzz.ot.parse_gdef(gdef) } else { bloodbuzz.ot.GdefInfo {} }
+
+    let .Some(ver16) = bloodbuzz.reader.read_u16(kern, 0) else { return }
+    let is_apple = false
+    let n_tables: u64 = 0
+    let pos: u64 = 0
+
+    if ver16 == 0 {
+        let .Some(nt) = bloodbuzz.reader.read_u16(kern, 2) else { return }
+        n_tables = nt.to_u64()
+        pos = 4
+    } else if ver16 == 1 {
+        let .Some(ver_lo) = bloodbuzz.reader.read_u16(kern, 2) else { return }
+        if ver_lo != 0 { return }
+        let .Some(nt) = bloodbuzz.reader.read_u32(kern, 4) else { return }
+        is_apple = true
+        n_tables = nt.to_u64()
+        pos = 8
+    } else {
+        return
+    }
+    if n_tables > bloodbuzz.aat_common.MAX_SUBTABLES.to_u64() { return }
+
+    let seen_cross_stream = false
+    let buffer_is_reversed = false
+
+    for ti in 0..n_tables {
+        let sub_off = pos
+        let sub_len: u64 = 0
+        let sub_horiz = false
+        let cross_stream = false
+        let is_var = false
+        let fmt: u8 = 0
+        let data_off: u64 = 0
+
+        if !is_apple {
+            let .Some(len16) = bloodbuzz.reader.read_u16(kern, sub_off + 2) else { break }
+            let .Some(cov) = bloodbuzz.reader.read_u16(kern, sub_off + 4) else { break }
+            sub_len = if ti + 1 == n_tables { kern.len() - sub_off } else { len16.to_u64() }
+            if sub_len < 6 { break }
+            sub_horiz = (cov & 0x0001) != 0
+            cross_stream = (cov & 0x0004) != 0
+            fmt = (cov >> 8).to_u8()
+            data_off = sub_off + 6
+        } else {
+            let .Some(len32) = bloodbuzz.reader.read_u32(kern, sub_off) else { break }
+            let .Some(cov) = bloodbuzz.reader.read_u16(kern, sub_off + 4) else { break }
+            sub_len = len32.to_u64()
+            if sub_len < 8 { break }
+            sub_horiz = (cov & 0x8000) == 0
+            cross_stream = (cov & 0x4000) != 0
+            is_var = (cov & 0x2000) != 0
+            fmt = (cov & 0x00FF).to_u8()
+            data_off = sub_off + 8
+        }
+
+        let sub_end_raw = sub_off + sub_len
+        let sub_end = if sub_end_raw <= kern.len() { sub_end_raw } else { kern.len() }
+        pos = sub_end_raw
+
+        if is_var || sub_horiz != is_horiz { continue }
+        if apply_gpos && (cross_stream || fmt == 1) { continue }
+
+        if cross_stream && !seen_cross_stream {
+            seen_cross_stream = true
+            let chain: i16 = if is_backward { 1 } else { -1 }
+            for k in 0..buf.pos.len() {
+                buf.pos[k].attach_type = bloodbuzz.gpos.ATTACH_TYPE_CURSIVE
+                buf.pos[k].attach_chain = chain
+            }
+        }
+
+        if is_backward != buffer_is_reversed {
+            bloodbuzz.buffer.reverse(mut buf)
+            buffer_is_reversed = is_backward
+        }
+
+        if fmt == 1 {
+            apply_kern_format1(kern, data_off, sub_end, is_horiz, cross_stream, m, cfg, mut buf)
+        } else if (fmt == 0 || fmt == 2 || fmt == 3) && requested_kerning {
+            bloodbuzz.buffer.unsafe_to_concat_all(mut buf)
+            let has_gdef_cls = gdef_info.has_gdef && gdef_info.glyph_class_off != 0
+            let i: u64 = 0
+            while i < buf.infos.len() {
+                if !kern_active_at(cfg, buf.infos[i].cluster) {
+                    i += 1
+                    continue
+                }
+                let skip_i = if has_gdef_cls {
+                    bloodbuzz.ot.should_skip_glyph(gdef, gdef_info, bloodbuzz.ot.LOOKUP_FLAG_IGNORE_MARKS, 0, buf.infos[i].glyph_id)
+                } else {
+                    !buf.infos[i].is_default_ignorable && bloodbuzz.unicode.general_category(buf.infos[i].codepoint) == bloodbuzz.unicode.GC_NON_SPACING_MARK
+                }
+                if skip_i {
+                    i += 1
+                    continue
+                }
+                let j = i + 1
+                let found = false
+                while j < buf.infos.len() {
+                    let skip_j = if has_gdef_cls {
+                        bloodbuzz.ot.should_skip_glyph(gdef, gdef_info, bloodbuzz.ot.LOOKUP_FLAG_IGNORE_MARKS, 0, buf.infos[j].glyph_id)
+                    } else {
+                        !buf.infos[j].is_default_ignorable && bloodbuzz.unicode.general_category(buf.infos[j].codepoint) == bloodbuzz.unicode.GC_NON_SPACING_MARK
+                    }
+                    if !skip_j {
+                        if kern_active_at(cfg, buf.infos[j].cluster) {
+                            found = true
+                        }
+                        break
+                    }
+                    j += 1
+                }
+                if !found {
+                    i = j
+                    continue
+                }
+                let g1 = buf.infos[i].glyph_id
+                let g2 = buf.infos[j].glyph_id
+                let kv: i32 = match fmt {
+                    0 => lookup_format0(kern, data_off, sub_end, g1, g2),
+                    2 => lookup_format2(kern, sub_off, data_off, sub_end, g1, g2),
+                    3 => lookup_format3(kern, data_off, sub_end, g1, g2),
+                    _ => 0,
+                }
+                if kv != 0 {
+                    if apply_pair_kern_pub(mut buf, i, j, kv, is_horiz, cross_stream, m) {
+                        buf.has_gpos_attachment = true
+                    }
+                    bloodbuzz.buffer.unsafe_to_break(mut buf, i, j + 1)
+                }
+                i = j
+            }
+        }
+    }
+
+    if buffer_is_reversed {
+        bloodbuzz.buffer.reverse(mut buf)
+    }
+    if seen_cross_stream && buf.has_gpos_attachment {
+        bloodbuzz.buffer.unsafe_to_break_all(mut buf)
+    }
+}

@@ -1,0 +1,368 @@
+namespace bloodbuzz.cli
+
+@derive(std.Json)
+pub struct Request {
+    pub id: str = ""
+    pub font: str = ""
+    pub text: str = ""
+    pub options: str = ""
+}
+
+@derive(std.Json)
+pub struct OkResponse {
+    pub id: str
+    pub ok: bool
+    pub output: str
+}
+
+@derive(std.Json)
+pub struct ErrResponse {
+    pub id: str
+    pub ok: bool
+    pub error: str
+}
+
+priv fn push_json_escaped(mut out: std.bytes.Bytes, s: str) {
+    let n = s.len()
+    let clean = true
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '"' || b == '\\' || b < 0x20u8 {
+            clean = false
+            break
+        }
+    }
+    if clean {
+        out.push_str(s)
+        return
+    }
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(b)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv struct FastRanges {
+    pub id_s: u64 = 0
+    pub id_e: u64 = 0
+    pub font_s: u64 = 0
+    pub font_e: u64 = 0
+    pub text_s: u64 = 0
+    pub text_e: u64 = 0
+    pub opts_s: u64 = 0
+    pub opts_e: u64 = 0
+}
+
+priv fn bytes_eq_str(v: [u8], s: u64, e: u64, target: str) -> bool {
+    let n = e - s
+    if n != target.len() { return false }
+    for i in 0..n {
+        if v[s + i] != target.byte(i) { return false }
+    }
+    true
+}
+
+/// Fast zero-allocation JSON request scanner operating directly on raw UTF-8 bytes `v[start..end]`.
+/// Returns `.None` if any string contains escapes or unexpected syntax, falling back to `std.json.decode`.
+priv fn parse_request_fast_bytes(v: [u8], start: u64, end: u64) -> Option<FastRanges> {
+    let i = start
+    while i < end && (v[i] == ' ' || v[i] == '\t') { i += 1 }
+    if i >= end || v[i] != '{' { return .None }
+    i += 1
+
+    let r = FastRanges {}
+    let has_font = false
+
+    while i < end {
+        while i < end && (v[i] == ' ' || v[i] == '\t' || v[i] == ',') { i += 1 }
+        if i >= end { return .None }
+        if v[i] == '}' {
+            if !has_font { return .None }
+            return .Some(r)
+        }
+        if v[i] != '"' { return .None }
+        i += 1
+        let k_start = i
+        while i < end && v[i] != '"' {
+            if v[i] == '\\' { return .None }
+            i += 1
+        }
+        if i >= end { return .None }
+        let k_end = i
+        i += 1
+        while i < end && (v[i] == ' ' || v[i] == '\t') { i += 1 }
+        if i >= end || v[i] != ':' { return .None }
+        i += 1
+        while i < end && (v[i] == ' ' || v[i] == '\t') { i += 1 }
+        if i >= end { return .None }
+
+        let klen = k_end - k_start
+        let b0 = v[i]
+        if b0 == '[' {
+            // Skip numeric array (e.g. `"codepoints":[...]`) in a single tight byte scan
+            i += 1
+            while i < end && v[i] != ']' {
+                let c = v[i]
+                if c == '[' || c == '{' || c == '"' { return .None }
+                i += 1
+            }
+            if i >= end { return .None }
+            i += 1
+            continue
+        }
+        if b0 == '"' {
+            i += 1
+            let v_start = i
+            while i < end && v[i] != '"' {
+                if v[i] == '\\' { return .None }
+                i += 1
+            }
+            if i >= end { return .None }
+            let v_end = i
+            i += 1
+            if klen == 2 && v[k_start] == 'i' && v[k_start + 1] == 'd' {
+                r.id_s = v_start
+                r.id_e = v_end
+            } else if klen == 4 && v[k_start] == 'f' && v[k_start + 1] == 'o' && v[k_start + 2] == 'n' && v[k_start + 3] == 't' {
+                r.font_s = v_start
+                r.font_e = v_end
+                has_font = true
+            } else if klen == 4 && v[k_start] == 't' && v[k_start + 1] == 'e' && v[k_start + 2] == 'x' && v[k_start + 3] == 't' {
+                r.text_s = v_start
+                r.text_e = v_end
+            } else if klen == 7 && v[k_start] == 'o' && v[k_start + 1] == 'p' && v[k_start + 6] == 's' {
+                r.opts_s = v_start
+                r.opts_e = v_end
+            }
+            continue
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn push_bytes_clean(mut out: std.bytes.Bytes, b: [u8]) {
+    out.push_bytes(b)
+}
+
+priv fn write_shaped_response_hit_bytes(
+    id_bytes: [u8],
+    text_bytes: [u8],
+    font_bytes: [u8],
+    mut plan_cache: bloodbuzz.shape.ShapePlanCache,
+    mut cps_scratch: Vec<u32>,
+    mut out_buf: std.bytes.Bytes,
+) {
+    bloodbuzz.buffer.decode_utf8_bytes_into(text_bytes, mut cps_scratch)
+    let resp_start = out_buf.len()
+    out_buf.push_str("{\"id\":\"")
+    push_bytes_clean(mut out_buf, id_bytes)
+    out_buf.push_str("\",\"ok\":true,\"output\":\"")
+    let out_start = out_buf.len()
+    bloodbuzz.shape.shape_bytes_cached_hit_into(font_bytes, cps_scratch.view_of(), mut plan_cache, mut out_buf)
+    if !(plan_cache.valid && plan_cache.raw_cfg.no_glyph_names) {
+        let needs_esc = false
+        for k in out_start..out_buf.len() {
+            let b = out_buf.view_of()[k]
+            if b == '"' || b == '\\' || b < 0x20u8 {
+                needs_esc = true
+                break
+            }
+        }
+        if needs_esc {
+            let raw_out = std.text.from_utf8_lossy(out_buf.view_of()[out_start..out_buf.len()])
+            let prefix = std.text.from_utf8_lossy(out_buf.view_of()[0..resp_start])
+            out_buf.clear()
+            out_buf.push_str(prefix)
+            out_buf.push_str("{\"id\":\"")
+            push_bytes_clean(mut out_buf, id_bytes)
+            out_buf.push_str("\",\"ok\":true,\"output\":\"")
+            push_json_escaped(mut out_buf, raw_out)
+        }
+    }
+    out_buf.push_str("\"}\n")
+}
+
+priv fn write_shaped_response(
+    req_id: str,
+    req_text: str,
+    font_bytes: [u8],
+    use_hit: bool,
+    req_font: str,
+    req_opts: str,
+    mut plan_cache: bloodbuzz.shape.ShapePlanCache,
+    mut cps_scratch: Vec<u32>,
+    mut out_buf: std.bytes.Bytes,
+) {
+    bloodbuzz.buffer.decode_utf8_into(req_text, mut cps_scratch)
+    let resp_start = out_buf.len()
+    out_buf.push_str("{\"id\":\"")
+    push_json_escaped(mut out_buf, req_id)
+    out_buf.push_str("\",\"ok\":true,\"output\":\"")
+    let out_start = out_buf.len()
+    if use_hit {
+        bloodbuzz.shape.shape_bytes_cached_hit_into(font_bytes, cps_scratch.view_of(), mut plan_cache, mut out_buf)
+    } else {
+        bloodbuzz.shape.shape_bytes_cached_into(req_font, font_bytes, cps_scratch.view_of(), req_opts, mut plan_cache, mut out_buf)
+    }
+    // Skip JSON escape scan when `--no-glyph-names` is active (output only contains `[0-9=|@,+-\#A-F]`)
+    if !(plan_cache.valid && plan_cache.raw_cfg.no_glyph_names) {
+        let needs_esc = false
+        for k in out_start..out_buf.len() {
+            let b = out_buf.view_of()[k]
+            if b == '"' || b == '\\' || b < 0x20u8 {
+                needs_esc = true
+                break
+            }
+        }
+        if needs_esc {
+            let raw_out = std.text.from_utf8_lossy(out_buf.view_of()[out_start..out_buf.len()])
+            let prefix = std.text.from_utf8_lossy(out_buf.view_of()[0..resp_start])
+            out_buf.clear()
+            out_buf.push_str(prefix)
+            out_buf.push_str("{\"id\":\"")
+            push_json_escaped(mut out_buf, req_id)
+            out_buf.push_str("\",\"ok\":true,\"output\":\"")
+            push_json_escaped(mut out_buf, raw_out)
+        }
+    }
+    out_buf.push_str("\"}\n")
+}
+
+priv fn shape_and_write(
+    req_id: str,
+    req_font: str,
+    req_text: str,
+    req_opts: str,
+    mut cache: Map<str, Vec<u8>>,
+    mut plan_cache: bloodbuzz.shape.ShapePlanCache,
+    mut cps_scratch: Vec<u32>,
+    mut out_buf: std.bytes.Bytes,
+) needs { std.sys.Fs } {
+    if cache.get_view(req_font) is .Some(font_view) {
+        write_shaped_response(req_id, req_text, font_view.view_of(), false, req_font, req_opts, mut plan_cache, mut cps_scratch, mut out_buf)
+        return
+    }
+    let bytes = std.sys.Fs.read(req_font) catch {
+        std.sys.IoError { .. } => {
+            out_buf.push_str(std.json.encode(ErrResponse { id: req_id.clone(), ok: false, error: "cannot read font file" }))
+            out_buf.push_byte('\n')
+            return
+        }
+    }
+    cache.insert(req_font.clone(), move bytes)
+    if cache.get_view(req_font) is .Some(font_view) {
+        write_shaped_response(req_id, req_text, font_view.view_of(), false, req_font, req_opts, mut plan_cache, mut cps_scratch, mut out_buf)
+    } else {
+        out_buf.push_str(std.json.encode(ErrResponse { id: req_id.clone(), ok: false, error: "font cache lookup failed" }))
+        out_buf.push_byte('\n')
+    }
+}
+
+priv fn process_line_bytes_into(
+    v: [u8],
+    start: u64,
+    end: u64,
+    mut cache: Map<str, Vec<u8>>,
+    mut plan_cache: bloodbuzz.shape.ShapePlanCache,
+    mut cps_scratch: Vec<u32>,
+    mut out_buf: std.bytes.Bytes,
+) needs { std.sys.Fs } {
+    if parse_request_fast_bytes(v, start, end) is .Some(r) {
+        if plan_cache.valid &&
+           bytes_eq_str(v, r.font_s, r.font_e, plan_cache.font_key) &&
+           bytes_eq_str(v, r.opts_s, r.opts_e, plan_cache.opts_str) {
+            if cache.get_view(plan_cache.font_key) is .Some(font_view) {
+                write_shaped_response_hit_bytes(
+                    v[r.id_s..r.id_e],
+                    v[r.text_s..r.text_e],
+                    font_view.view_of(),
+                    mut plan_cache, mut cps_scratch, mut out_buf,
+                )
+                return
+            }
+        }
+        let f_str = std.text.from_utf8_lossy(v[r.font_s..r.font_e])
+        let o_str = std.text.from_utf8_lossy(v[r.opts_s..r.opts_e])
+        let id_str = std.text.from_utf8_lossy(v[r.id_s..r.id_e])
+        let txt_str = std.text.from_utf8_lossy(v[r.text_s..r.text_e])
+        shape_and_write(id_str, f_str, txt_str, o_str, mut cache, mut plan_cache, mut cps_scratch, mut out_buf)
+        return
+    }
+    let line = std.text.from_utf8_lossy(v[start..end])
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return }
+    let req = std.json.decode<Request>(trimmed) catch {
+        std.json.Bad { .. } => {
+            out_buf.push_str(std.json.encode(ErrResponse { id: "", ok: false, error: "invalid JSON request" }))
+            out_buf.push_byte('\n')
+            return
+        }
+    }
+    shape_and_write(req.id, req.font, req.text, req.options, mut cache, mut plan_cache, mut cps_scratch, mut out_buf)
+}
+
+priv fn run_loop() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cache: Map<str, Vec<u8>> = Map.new()
+    let plan_cache = bloodbuzz.shape.ShapePlanCache {}
+    let cps_scratch: Vec<u32> = Vec.with_capacity(256)
+    let pending = std.bytes.Bytes.with_capacity(65536)
+    let out_buf = std.bytes.Bytes.with_capacity(16384)
+
+    loop {
+        let n = std.sys.Stdio.read_in(mut pending) catch {
+            std.sys.IoError { .. } => return 1
+        }
+        if n == 0 {
+            if !pending.is_empty() {
+                out_buf.clear()
+                let v = pending.view_of()
+                process_line_bytes_into(v, 0, v.len(), mut cache, mut plan_cache, mut cps_scratch, mut out_buf)
+                if !out_buf.is_empty() {
+                    std.sys.Stdio.write_out(out_buf) catch { std.sys.IoError { .. } => return 1 }
+                }
+            }
+            return 0
+        }
+
+        // Process all complete newline-terminated lines in the current chunk in O(N) (zero per-line memmove!)
+        out_buf.clear()
+        let v = pending.view_of()
+        let vlen = v.len()
+        let cursor: u64 = 0
+        while cursor < vlen {
+            let nl = std.bytes.find_byte(v, cursor, vlen, '\n')
+            if nl >= vlen { break }
+            let line_end = if nl > cursor && v[nl - 1] == '\r' { nl - 1 } else { nl }
+            if line_end > cursor {
+                process_line_bytes_into(v, cursor, line_end, mut cache, mut plan_cache, mut cps_scratch, mut out_buf)
+            }
+            cursor = nl + 1
+        }
+        if cursor > 0 {
+            pending.consume(cursor)
+        }
+        if !out_buf.is_empty() {
+            std.sys.Stdio.write_out(out_buf) catch { std.sys.IoError { .. } => return 1 }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_loop()
+    }
+}

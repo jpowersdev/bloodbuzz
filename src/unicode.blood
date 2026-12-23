@@ -1,0 +1,396 @@
+namespace bloodbuzz.unicode
+
+/// General Category constants (matching HarfBuzz / HarfRust `GeneralCategory`).
+pub const GC_CONTROL: u8 = 0
+pub const GC_FORMAT: u8 = 1
+pub const GC_UNASSIGNED: u8 = 2
+pub const GC_PRIVATE_USE: u8 = 3
+pub const GC_SURROGATE: u8 = 4
+pub const GC_LOWERCASE_LETTER: u8 = 5
+pub const GC_MODIFIER_LETTER: u8 = 6
+pub const GC_OTHER_LETTER: u8 = 7
+pub const GC_TITLECASE_LETTER: u8 = 8
+pub const GC_UPPERCASE_LETTER: u8 = 9
+pub const GC_SPACING_MARK: u8 = 10
+pub const GC_ENCLOSING_MARK: u8 = 11
+pub const GC_NON_SPACING_MARK: u8 = 12
+pub const GC_DECIMAL_NUMBER: u8 = 13
+pub const GC_LETTER_NUMBER: u8 = 14
+pub const GC_OTHER_NUMBER: u8 = 15
+pub const GC_CONNECT_PUNCTUATION: u8 = 16
+pub const GC_DASH_PUNCTUATION: u8 = 17
+pub const GC_CLOSE_PUNCTUATION: u8 = 18
+pub const GC_FINAL_PUNCTUATION: u8 = 19
+pub const GC_INITIAL_PUNCTUATION: u8 = 20
+pub const GC_OTHER_PUNCTUATION: u8 = 21
+pub const GC_OPEN_PUNCTUATION: u8 = 22
+pub const GC_CURRENCY_SYMBOL: u8 = 23
+pub const GC_MODIFIER_SYMBOL: u8 = 24
+pub const GC_MATH_SYMBOL: u8 = 25
+pub const GC_OTHER_SYMBOL: u8 = 26
+pub const GC_LINE_SEPARATOR: u8 = 27
+pub const GC_PARAGRAPH_SEPARATOR: u8 = 28
+pub const GC_SPACE_SEPARATOR: u8 = 29
+
+pub const SCRIPT_COMMON: u32 = 0x5A797979 // "Zyyy"
+pub const SCRIPT_INHERITED: u32 = 0x5A696E68 // "Zinh"
+pub const SCRIPT_UNKNOWN: u32 = 0x5A7A7A7A // "Zzzz"
+
+priv fn ucd_b4(off: u64, i: u64) -> u64 {
+    let b = bloodbuzz.unicode_data.UCD_U8[off + (i >> 1)].to_u64()
+    (b >> ((i & 1) << 2)) & 15
+}
+
+priv fn emoji_b4(i: u64) -> u64 {
+    let b = bloodbuzz.unicode_data.EMOJI_U8[i >> 1].to_u64()
+    (b >> ((i & 1) << 2)) & 15
+}
+
+priv fn emoji_b1(off: u64, i: u64) -> u8 {
+    let b = bloodbuzz.unicode_data.EMOJI_U8[off + (i >> 3)]
+    (b >> (i & 7).to_u8()) & 1
+}
+
+/// Unicode General Category for `cp`.
+pub fn general_category(cp: u32) -> u8 {
+    let u = cp.to_u64()
+    if u >= 1114110 { return GC_UNASSIGNED }
+    let i1 = bloodbuzz.unicode_data.UCD_U8[u >> 9].to_u64()
+    let i2 = bloodbuzz.unicode_data.UCD_U16[(i1 << 5) + ((u >> 4) & 31)].to_u64()
+    let i3 = bloodbuzz.unicode_data.UCD_U8[2176 + i2 + ((u >> 1) & 7)].to_u64()
+    bloodbuzz.unicode_data.UCD_U8[7944 + (i3 << 1) + (u & 1)]
+}
+
+/// Returns true if `cp` is a Unicode combining mark (Mc, Me, or Mn).
+pub fn is_mark(cp: u32) -> bool {
+    let gc = general_category(cp)
+    gc == GC_SPACING_MARK || gc == GC_ENCLOSING_MARK || gc == GC_NON_SPACING_MARK
+}
+
+/// Canonical Combining Class for `cp`.
+pub fn combining_class(cp: u32) -> u8 {
+    let u = cp.to_u64()
+    if u >= 125259 { return 0 }
+    let i1 = bloodbuzz.unicode_data.UCD_U8[8332 + (u >> 9)].to_u64()
+    let i2 = bloodbuzz.unicode_data.UCD_U8[8577 + (i1 << 4) + ((u >> 5) & 15)].to_u64()
+    let i3 = bloodbuzz.unicode_data.UCD_U8[9308 + (i2 << 3) + ((u >> 2) & 7)].to_u64()
+    bloodbuzz.unicode_data.UCD_U8[10432 + (i3 << 2) + (u & 3)]
+}
+
+/// HarfBuzz modified combining class (permutes Hebrew/Arabic/Telugu/Thai/Tibetan marks).
+pub fn modified_combining_class(cp: u32) -> u8 {
+    if cp == 0x1A60 || cp == 0x0FC6 { return 254 }
+    if cp == 0x0F39 { return 127 }
+    let k = combining_class(cp)
+    match k {
+        // Hebrew (10..26)
+        10 => 22, 11 => 15, 12 => 16, 13 => 17, 14 => 23,
+        15 => 18, 16 => 19, 17 => 20, 18 => 21, 19 => 14,
+        20 => 24, 21 => 12, 22 => 25, 23 => 13, 24 => 10,
+        25 => 11, 26 => 26,
+        // Arabic (27..33: move Shadda before vowels)
+        27 => 28, 28 => 29, 29 => 30, 30 => 31, 31 => 32, 32 => 33, 33 => 27,
+        // Telugu length marks
+        84 => 4, 91 => 5,
+        // Thai sara u / uu
+        103 => 3,
+        // Tibetan sign i / sign u
+        130 => 132, 132 => 131,
+        _ => k,
+    }
+}
+
+/// Bidi Mirroring Glyph for `cp`, if any.
+pub fn mirroring(cp: u32) -> Option<u32> {
+    let u = cp.to_u64()
+    if u >= 121617 { return .None }
+    let i1 = ucd_b4(10952, u >> 9)
+    let i2 = bloodbuzz.unicode_data.UCD_U8[11071 + (i1 << 4) + ((u >> 5) & 15)].to_u64()
+    let i3 = bloodbuzz.unicode_data.UCD_U8[11272 + (i2 << 3) + ((u >> 2) & 7)].to_u64()
+    let pal_idx = bloodbuzz.unicode_data.UCD_U8[11624 + i3 + (u & 3)].to_u64()
+    let delta = bloodbuzz.unicode_data.UCD_PALETTE[pal_idx]
+    if delta == 0 { return .None }
+    .Some((cp.to_i64() + delta.to_i64()).to_u32())
+}
+
+/// ISO 15924 script tag (`u32`, e.g. `"Latn"`, `"Arab"`) for `cp`.
+pub fn script(cp: u32) -> u32 {
+    let u = cp.to_u64()
+    if u >= 918000 { return SCRIPT_UNKNOWN }
+    let i1 = bloodbuzz.unicode_data.UCD_U8[11824 + (u >> 10)].to_u64()
+    let i2 = bloodbuzz.unicode_data.UCD_U16[3392 + (i1 << 4) + ((u >> 6) & 15)].to_u64()
+    let i3 = bloodbuzz.unicode_data.UCD_U16[4520 + i2 + ((u >> 3) & 7)].to_u64()
+    let idx = bloodbuzz.unicode_data.UCD_U8[12721 + i3 + (u & 7)].to_u64()
+    bloodbuzz.unicode_data.UCD_SC_MAP[idx]
+}
+
+/// Extended_Pictographic emoji property for `cp`.
+pub fn is_emoji_extended_pictographic(cp: u32) -> bool {
+    let u = cp.to_u64()
+    if u >= 131070 { return false }
+    let i1 = emoji_b4(u >> 10)
+    let i2 = bloodbuzz.unicode_data.EMOJI_U8[64 + (i1 << 4) + ((u >> 6) & 15)].to_u64()
+    emoji_b1(224, (i2 << 6) + (u & 63)) != 0
+}
+
+/// Default_Ignorable_Code_Point (matching HarfBuzz/HarfRust exceptions).
+pub fn is_default_ignorable(cp: u32) -> bool {
+    let plane = cp >> 16
+    if plane == 0 {
+        let page = cp >> 8
+        match page {
+            0x00 => cp == 0x00AD,
+            0x03 => cp == 0x034F,
+            0x06 => cp == 0x061C,
+            0x17 => cp >= 0x17B4 && cp <= 0x17B5,
+            0x18 => cp >= 0x180B && cp <= 0x180F,
+            0x20 => (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F),
+            0xFE => (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF,
+            0xFF => cp >= 0xFFF0 && cp <= 0xFFF8,
+            _ => false,
+        }
+    } else if plane == 0x01 {
+        cp >= 0x1D173 && cp <= 0x1D17A
+    } else if plane == 0x0E {
+        cp >= 0xE0000 && cp <= 0xE0FFF
+    } else {
+        false
+    }
+}
+
+/// Vertical presentation form fallback for `cp` (matching HarfRust `unicode::CharExt::vertical`).
+pub fn vertical(cp: u32) -> Option<u32> {
+    let page = cp >> 8
+    if page == 0x20 {
+        return match cp {
+            0x2013 => .Some(0xFE32),
+            0x2014 => .Some(0xFE31),
+            0x2025 => .Some(0xFE30),
+            0x2026 => .Some(0xFE19),
+            _ => .None,
+        }
+    }
+    if page == 0x30 {
+        return match cp {
+            0x3001 => .Some(0xFE11),
+            0x3002 => .Some(0xFE12),
+            0x3008 => .Some(0xFE3F),
+            0x3009 => .Some(0xFE40),
+            0x300A => .Some(0xFE3D),
+            0x300B => .Some(0xFE3E),
+            0x300C => .Some(0xFE41),
+            0x300D => .Some(0xFE42),
+            0x300E => .Some(0xFE43),
+            0x300F => .Some(0xFE44),
+            0x3010 => .Some(0xFE3B),
+            0x3011 => .Some(0xFE3C),
+            0x3014 => .Some(0xFE39),
+            0x3015 => .Some(0xFE3A),
+            0x3016 => .Some(0xFE17),
+            0x3017 => .Some(0xFE18),
+            _ => .None,
+        }
+    }
+    if page == 0xFE {
+        if cp == 0xFE4F { return .Some(0xFE34) }
+        return .None
+    }
+    if page == 0xFF {
+        return match cp {
+            0xFF01 => .Some(0xFE15),
+            0xFF08 => .Some(0xFE35),
+            0xFF09 => .Some(0xFE36),
+            0xFF0C => .Some(0xFE10),
+            0xFF1A => .Some(0xFE13),
+            0xFF1B => .Some(0xFE14),
+            0xFF1F => .Some(0xFE16),
+            0xFF3B => .Some(0xFE47),
+            0xFF3D => .Some(0xFE48),
+            0xFF3F => .Some(0xFE33),
+            0xFF5B => .Some(0xFE37),
+            0xFF5D => .Some(0xFE38),
+            _ => .None,
+        }
+    }
+    .None
+}
+
+/// Variation selectors (VS1..VS16 and VS17..VS256).
+pub fn is_variation_selector(cp: u32) -> bool {
+    (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF)
+}
+
+/// Default horizontal direction for a Unicode script tag (`Rtl` for RTL scripts, `Ltr` otherwise).
+pub fn script_is_rtl(sc: u32) -> bool {
+    sc == bloodbuzz.reader.tag('A', 'r', 'a', 'b') ||
+    sc == bloodbuzz.reader.tag('H', 'e', 'b', 'r') ||
+    sc == bloodbuzz.reader.tag('S', 'y', 'r', 'c') ||
+    sc == bloodbuzz.reader.tag('T', 'h', 'a', 'a') ||
+    sc == bloodbuzz.reader.tag('C', 'p', 'r', 't') ||
+    sc == bloodbuzz.reader.tag('K', 'h', 'a', 'r') ||
+    sc == bloodbuzz.reader.tag('P', 'h', 'n', 'x') ||
+    sc == bloodbuzz.reader.tag('N', 'k', 'o', 'o') ||
+    sc == bloodbuzz.reader.tag('L', 'y', 'd', 'i') ||
+    sc == bloodbuzz.reader.tag('A', 'v', 's', 't') ||
+    sc == bloodbuzz.reader.tag('A', 'r', 'm', 'i') ||
+    sc == bloodbuzz.reader.tag('P', 'h', 'l', 'i') ||
+    sc == bloodbuzz.reader.tag('P', 'r', 't', 'i') ||
+    sc == bloodbuzz.reader.tag('S', 'a', 'r', 'b') ||
+    sc == bloodbuzz.reader.tag('O', 'r', 'k', 'h') ||
+    sc == bloodbuzz.reader.tag('S', 'a', 'm', 'r') ||
+    sc == bloodbuzz.reader.tag('M', 'a', 'n', 'd') ||
+    sc == bloodbuzz.reader.tag('M', 'e', 'r', 'c') ||
+    sc == bloodbuzz.reader.tag('M', 'e', 'r', 'o') ||
+    sc == bloodbuzz.reader.tag('M', 'a', 'n', 'i') ||
+    sc == bloodbuzz.reader.tag('M', 'e', 'n', 'd') ||
+    sc == bloodbuzz.reader.tag('N', 'b', 'a', 't') ||
+    sc == bloodbuzz.reader.tag('N', 'a', 'r', 'b') ||
+    sc == bloodbuzz.reader.tag('P', 'a', 'l', 'm') ||
+    sc == bloodbuzz.reader.tag('P', 'h', 'l', 'p') ||
+    sc == bloodbuzz.reader.tag('H', 'a', 't', 'r') ||
+    sc == bloodbuzz.reader.tag('A', 'd', 'l', 'm') ||
+    sc == bloodbuzz.reader.tag('R', 'o', 'h', 'g') ||
+    sc == bloodbuzz.reader.tag('S', 'o', 'g', 'o') ||
+    sc == bloodbuzz.reader.tag('S', 'o', 'g', 'd') ||
+    sc == bloodbuzz.reader.tag('E', 'l', 'y', 'm') ||
+    sc == bloodbuzz.reader.tag('C', 'h', 'r', 's') ||
+    sc == bloodbuzz.reader.tag('Y', 'e', 'z', 'i') ||
+    sc == bloodbuzz.reader.tag('O', 'u', 'g', 'r') ||
+    sc == bloodbuzz.reader.tag('G', 'a', 'r', 'a') ||
+    sc == bloodbuzz.reader.tag('S', 'i', 'd', 't')
+}
+
+/// Convert an ISO 15924 script tag (e.g. `"Latn"`, `"Arab"`) to lowercase OpenType script tag (`"latn"`, `"arab"`).
+pub fn iso15924_to_ot_script(sc: u32) -> u32 {
+    if sc == SCRIPT_COMMON || sc == SCRIPT_INHERITED || sc == SCRIPT_UNKNOWN {
+        return bloodbuzz.reader.tag('D', 'F', 'L', 'T')
+    }
+    // Lowercase first byte (ASCII uppercase A..Z -> a..z)
+    let b0 = ((sc >> 24) & 0xFF).to_u8()
+    let b1 = ((sc >> 16) & 0xFF).to_u8()
+    let b2 = ((sc >> 8) & 0xFF).to_u8()
+    let b3 = (sc & 0xFF).to_u8()
+    let l0 = if b0 >= 'A' && b0 <= 'Z' { b0 + 32 } else { b0 }
+    bloodbuzz.reader.tag(l0, b1, b2, b3)
+}
+
+@derive(Copy, Eq)
+pub struct DecompPair {
+    pub a: u32
+    pub b: u32
+}
+
+priv fn ucd_dm(cp: u32) -> u16 {
+    let u = cp.to_u64()
+    if u >= 195102 { return 0 }
+    let i1 = bloodbuzz.unicode_data.UCD_U8[18713 + (u >> 9)].to_u64()
+    let i2 = bloodbuzz.unicode_data.UCD_U8[19095 + (i1 << 5) + ((u >> 4) & 31)].to_u64()
+    bloodbuzz.unicode_data.UCD_U16[7816 + (i2 << 4) + (u & 15)]
+}
+
+/// One step of canonical decomposition (b == 0 means singleton decomposition).
+pub fn decompose(ab: u32) -> Option<DecompPair> {
+    // Algorithmic Hangul decomposition
+    if ab >= 0xAC00 && ab < 0xAC00 + 11172 {
+        let si = ab - 0xAC00
+        if si % 28 != 0 {
+            return .Some(DecompPair { a: 0xAC00 + (si / 28) * 28, b: 0x11A7 + (si % 28) })
+        }
+        return .Some(DecompPair { a: 0x1100 + si / 588, b: 0x1161 + (si % 588) / 28 })
+    }
+
+    let raw = ucd_dm(ab).to_u64()
+    if raw == 0 { return .None }
+    let i = raw - 1
+
+    let p0_len = bloodbuzz.unicode_data.UCD_DM1_P0_MAP.len()
+    let p2_len = bloodbuzz.unicode_data.UCD_DM1_P2_MAP.len()
+    if i < p0_len + p2_len {
+        let a = if i < p0_len {
+            bloodbuzz.unicode_data.UCD_DM1_P0_MAP[i].to_u32()
+        } else {
+            0x20000 | bloodbuzz.unicode_data.UCD_DM1_P2_MAP[i - p0_len].to_u32()
+        }
+        return .Some(DecompPair { a: a, b: 0 })
+    }
+    i -= p0_len + p2_len
+
+    let u32_len = bloodbuzz.unicode_data.UCD_DM2_U32_MAP.len()
+    if i < u32_len {
+        let v = bloodbuzz.unicode_data.UCD_DM2_U32_MAP[i]
+        return .Some(DecompPair { a: v >> 21, b: ((v >> 14) & 0x7F) | 0x0300 })
+    }
+    i -= u32_len
+
+    if i < bloodbuzz.unicode_data.UCD_DM2_U64_MAP.len() {
+        let v = bloodbuzz.unicode_data.UCD_DM2_U64_MAP[i]
+        return .Some(DecompPair { a: (v >> 42).to_u32(), b: ((v >> 21) & 0x1FFFFF).to_u32() })
+    }
+    .None
+}
+
+/// Canonical composition of two Unicode scalar values.
+pub fn compose(a: u32, b: u32) -> Option<u32> {
+    // Algorithmic Hangul composition
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 {
+        return .Some(0xAC00 + (a - 0x1100) * 588 + (b - 0x1161) * 28)
+    }
+    if a >= 0xAC00 && a <= 0xAC00 + 11172 - 28 && b > 0x11A7 && b < 0x11C3 && (a - 0xAC00) % 28 == 0 {
+        return .Some(a + (b - 0x11A7))
+    }
+
+    if (a & 0xFFFFF800) == 0 && (b & 0xFFFFFF80) == 0x0300 {
+        let k = ((a & 0x07FF) << 21) | ((b & 0x007F) << 14)
+        let mask: u32 = 0xFFFFC000
+        let lo: u64 = 0
+        let hi: u64 = bloodbuzz.unicode_data.UCD_DM2_U32_MAP.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let probe = bloodbuzz.unicode_data.UCD_DM2_U32_MAP[mid]
+            let pk = probe & mask
+            if pk < k {
+                lo = mid + 1
+            } else if pk > k {
+                hi = mid
+            } else {
+                let u = probe & 0x3FFF
+                if u == 0 { return .None }
+                return .Some(u)
+            }
+        }
+        return .None
+    }
+
+    let k = (a.to_u64() << 42) | (b.to_u64() << 21)
+    let mask: u64 = (0x1FFFFFu64 << 42) | (0x1FFFFFu64 << 21)
+    let lo: u64 = 0
+    let hi: u64 = bloodbuzz.unicode_data.UCD_DM2_U64_MAP.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let probe = bloodbuzz.unicode_data.UCD_DM2_U64_MAP[mid]
+        let pk = probe & mask
+        if pk < k {
+            lo = mid + 1
+        } else if pk > k {
+            hi = mid
+        } else {
+            let u = (probe & 0x1FFFFF).to_u32()
+            if u == 0 { return .None }
+            return .Some(u)
+        }
+    }
+    .None
+}
+
+test "unicode properties spot check" {
+    assert general_category(0x0041) == GC_UPPERCASE_LETTER
+    assert general_category(0x0301) == GC_NON_SPACING_MARK
+    assert is_mark(0x0301)
+    assert combining_class(0x0301) == 230
+    assert script(0x0647) == bloodbuzz.reader.tag('A', 'r', 'a', 'b')
+    assert script_is_rtl(script(0x0647))
+    assert mirroring(0x0028) == .Some(0x0029)
+    assert compose(0x0065, 0x0301) == .Some(0x00E9)
+    assert is_default_ignorable(0x034F)
+    assert is_emoji_extended_pictographic(0x1F600)
+}

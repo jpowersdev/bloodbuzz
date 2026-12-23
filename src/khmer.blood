@@ -1,0 +1,185 @@
+namespace bloodbuzz.khmer
+
+pub const MASK_PREF: u32 = 1 << 0
+pub const MASK_BLWF: u32 = 1 << 1
+pub const MASK_ABVF: u32 = 1 << 2
+pub const MASK_PSTF: u32 = 1 << 3
+pub const MASK_CFAR: u32 = 1 << 4
+
+/// Khmer custom decomposition for split matras (matches HarfRust `khmer::decompose`).
+pub fn decompose(ab: u32) -> Option<bloodbuzz.unicode.DecompPair> {
+    if ab == 0x17BE || ab == 0x17BF || ab == 0x17C0 || ab == 0x17C4 || ab == 0x17C5 {
+        return .Some(bloodbuzz.unicode.DecompPair { a: 0x17C1, b: ab })
+    }
+    bloodbuzz.unicode.decompose(ab)
+}
+
+/// Khmer custom composition: avoid recomposing split matras (matches HarfRust `khmer::compose`).
+pub fn compose(a: u32, b: u32) -> Option<u32> {
+    if bloodbuzz.unicode.is_mark(a) { return .None }
+    bloodbuzz.unicode.compose(a, b)
+}
+
+priv fn reorder_consonant_syllable(start: u64, end: u64, has_cfar: bool, mut buf: bloodbuzz.buffer.Buffer) {
+    let post_mask = MASK_BLWF | MASK_ABVF | MASK_PSTF
+    for i in (start + 1)..end {
+        buf.infos[i].mask = buf.infos[i].mask | post_mask
+    }
+
+    let num_coengs: u32 = 0
+    for i in (start + 1)..end {
+        let cat = buf.infos[i].category
+        if cat == bloodbuzz.indic_table.OT_H && num_coengs < 2 && i + 1 < end {
+            num_coengs += 1
+            if buf.infos[i + 1].category == bloodbuzz.indic_table.OT_Ra {
+                buf.infos[i].mask = buf.infos[i].mask | MASK_PREF
+                buf.infos[i + 1].mask = buf.infos[i + 1].mask | MASK_PREF
+
+                // Move Coeng,Ro sequence to the start of the syllable
+                bloodbuzz.buffer.merge_clusters(mut buf, start, i + 2)
+                bloodbuzz.buffer.rotate_right(mut buf, start, i + 2, 2)
+
+                if has_cfar {
+                    for k in (i + 2)..end {
+                        buf.infos[k].mask = buf.infos[k].mask | MASK_CFAR
+                    }
+                }
+                num_coengs = 2
+            }
+        } else if cat == bloodbuzz.indic_table.OT_VPre {
+            // Reorder left matra piece to the start of the syllable
+            bloodbuzz.buffer.merge_clusters(mut buf, start, i + 1)
+            bloodbuzz.buffer.rotate_right(mut buf, start, i + 1, 1)
+        }
+    }
+}
+
+priv fn reorder_khmer(
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    cfg: bloodbuzz.options.ShapeConfig,
+    has_cfar: bool,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let _ = bloodbuzz.syllabic.insert_dotted_circles(
+        cmap, sel, cfg, mut buf,
+        bloodbuzz.khmer_machine.SYL_BROKEN,
+        bloodbuzz.indic_table.OT_DOTTEDCIRCLE,
+        true, bloodbuzz.indic_table.OT_Repha,
+        false, 0,
+        false, 0, 0,
+    )
+
+    let start: u64 = 0
+    while start < buf.infos.len() {
+        let end = bloodbuzz.buffer.next_syllable(buf, start)
+        let stype = buf.infos[start].syllable & 0x0F
+        if stype == bloodbuzz.khmer_machine.SYL_CONSONANT ||
+           stype == bloodbuzz.khmer_machine.SYL_BROKEN {
+            reorder_consonant_syllable(start, end, has_cfar, mut buf)
+        }
+        start = end
+    }
+}
+
+/// Apply Khmer OpenType GSUB shaping (matches HarfRust `ot::shaper::khmer`).
+pub fn apply_gsub_khmer(
+    font_data: [u8],
+    face_index: u32,
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    cfg: bloodbuzz.options.ShapeConfig,
+    vc: bloodbuzz.var.VarCoords,
+    mut buf: bloodbuzz.buffer.Buffer,
+    iso_script: u32,
+) {
+    // Setup masks (categories)
+    for i in 0..buf.infos.len() {
+        let cp_info = bloodbuzz.indic_table.get_categories(buf.infos[i].codepoint)
+        buf.infos[i].category = cp_info.cat
+        buf.infos[i].mask = 0
+    }
+
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let empty_bytes: Vec<u8> = []
+    let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_bytes.view_of() }
+    let gdef_info = if gdef_opt.is_some() { bloodbuzz.ot.parse_gdef(gdef) } else { bloodbuzz.ot.GdefInfo {} }
+
+    let gsub_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'))
+    if gsub_opt is .None {
+        bloodbuzz.khmer_machine.find_syllables_khmer(mut buf)
+        let s: u64 = 0
+        while s < buf.infos.len() {
+            let e = bloodbuzz.buffer.next_syllable(buf, s)
+            bloodbuzz.syllabic.record_syllable_cut(mut buf, s, e)
+            s = e
+        }
+        reorder_khmer(cmap, sel, cfg, false, mut buf)
+        bloodbuzz.syllabic.clear_syllables(mut buf)
+        return
+    }
+    let .Some(gsub) = gsub_opt else { return }
+    let .Some(sl_rel) = bloodbuzz.reader.read_u16(gsub, 4) else { return }
+    let .Some(fl_rel) = bloodbuzz.reader.read_u16(gsub, 6) else { return }
+    let .Some(ll_rel) = bloodbuzz.reader.read_u16(gsub, 8) else { return }
+    let .Some(chosen) = bloodbuzz.ot.select_script_for_iso(gsub, sl_rel.to_u64(), iso_script) else { return }
+    let script_off = chosen.off
+    let fl_off = fl_rel.to_u64()
+    let ll_off = ll_rel.to_u64()
+
+    // Stage 0: rvrn
+    let f_rvrn: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'v', 'r', 'n'), req_mask: 0 },
+    ]
+    bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_rvrn.view_of(), false, false, false, mut buf)
+
+    // Pause: setup_syllables + reorder_khmer
+    bloodbuzz.khmer_machine.find_syllables_khmer(mut buf)
+    let s: u64 = 0
+    while s < buf.infos.len() {
+        let e = bloodbuzz.buffer.next_syllable(buf, s)
+        bloodbuzz.syllabic.record_syllable_cut(mut buf, s, e)
+        s = e
+    }
+    let has_cfar = bloodbuzz.ot.has_exact_script_feature(
+        font_data, face_index,
+        bloodbuzz.reader.tag('G', 'S', 'U', 'B'),
+        chosen.tag,
+        cfg,
+        bloodbuzz.reader.tag('c', 'f', 'a', 'r'),
+    )
+    reorder_khmer(cmap, sel, cfg, has_cfar, mut buf)
+
+    // Stage 1: locl, ccmp, pref, blwf, abvf, pstf, cfar all at once (per_syllable, manual_joiners)
+    let f_basic: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('l', 'o', 'c', 'l'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'c', 'm', 'p'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 'r', 'e', 'f'), req_mask: MASK_PREF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('b', 'l', 'w', 'f'), req_mask: MASK_BLWF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'b', 'v', 'f'), req_mask: MASK_ABVF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 's', 't', 'f'), req_mask: MASK_PSTF },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'f', 'a', 'r'), req_mask: MASK_CFAR },
+    ]
+    bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_basic.view_of(), true, true, true, mut buf)
+
+    // Pause: clear_syllables
+    bloodbuzz.syllabic.clear_syllables(mut buf)
+
+    // Stage 2: pres, abvs, blws, psts + common features (`clig`, `rlig`, `calt`, `rclt`; `liga` disabled by override_features)
+    let f_other: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 'r', 'e', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'b', 'v', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('b', 'l', 'w', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 's', 't', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'l', 'i', 'g'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'a', 'l', 't'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'l', 'i', 'g'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'c', 'l', 't'), req_mask: 0 },
+    ]
+    for u in 0..cfg.features.len() {
+        if cfg.features[u].value != 0 {
+            f_other.push(bloodbuzz.ot.StageFeature { tag: cfg.features[u].tag, req_mask: 0 })
+        }
+    }
+    bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_other.view_of(), false, true, true, mut buf)
+}

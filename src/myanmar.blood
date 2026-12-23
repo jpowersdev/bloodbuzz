@@ -1,0 +1,252 @@
+namespace bloodbuzz.myanmar
+
+/// Check if `cat` is a Myanmar/Indic consonant (matches HarfRust `GlyphInfo::is_consonant`).
+priv fn is_consonant_cat(cat: u8, is_ligated: bool) -> bool {
+    if is_ligated { return false }
+    cat == bloodbuzz.indic_table.OT_C ||
+    cat == bloodbuzz.indic_table.OT_CS ||
+    cat == bloodbuzz.indic_table.OT_Ra ||
+    cat == bloodbuzz.indic_table.OT_CM ||
+    cat == bloodbuzz.indic_table.OT_V ||
+    cat == bloodbuzz.indic_table.OT_PLACEHOLDER ||
+    cat == bloodbuzz.indic_table.OT_DOTTEDCIRCLE
+}
+
+priv fn initial_reordering_consonant_syllable(start: u64, end: u64, mut buf: bloodbuzz.buffer.Buffer) {
+    let base = end
+    let has_reph = false
+    let limit = start
+
+    if start + 3 <= end &&
+       buf.infos[start].category == bloodbuzz.indic_table.OT_Ra &&
+       buf.infos[start + 1].category == bloodbuzz.indic_table.OT_As &&
+       buf.infos[start + 2].category == bloodbuzz.indic_table.OT_H {
+        limit += 3
+        base = start
+        has_reph = true
+    }
+
+    if !has_reph {
+        base = limit
+    }
+    for i in limit..end {
+        if is_consonant_cat(buf.infos[i].category, buf.infos[i].is_ligated) {
+            base = i
+            break
+        }
+    }
+
+    // Assign Myanmar positions
+    let i = start
+    let reph_end = if has_reph { start + 3 } else { start }
+    while i < reph_end {
+        buf.infos[i].position = bloodbuzz.indic_table.POS_AFTER_MAIN
+        i += 1
+    }
+    while i < base {
+        buf.infos[i].position = bloodbuzz.indic_table.POS_PRE_C
+        i += 1
+    }
+    if i < end {
+        buf.infos[i].position = bloodbuzz.indic_table.POS_BASE_C
+        i += 1
+    }
+
+    let pos = bloodbuzz.indic_table.POS_AFTER_MAIN
+    while i < end {
+        let cat = buf.infos[i].category
+        if cat == bloodbuzz.indic_table.OT_MR {
+            buf.infos[i].position = bloodbuzz.indic_table.POS_PRE_C
+        } else if cat == bloodbuzz.indic_table.OT_VPre {
+            buf.infos[i].position = bloodbuzz.indic_table.POS_PRE_M
+        } else if cat == bloodbuzz.indic_table.OT_VS {
+            if i > 0 {
+                buf.infos[i].position = buf.infos[i - 1].position
+            }
+        } else if pos == bloodbuzz.indic_table.POS_AFTER_MAIN && cat == bloodbuzz.indic_table.OT_VBlw {
+            pos = bloodbuzz.indic_table.POS_BELOW_C
+            buf.infos[i].position = pos
+        } else if pos == bloodbuzz.indic_table.POS_BELOW_C && cat == bloodbuzz.indic_table.OT_A {
+            buf.infos[i].position = bloodbuzz.indic_table.POS_BEFORE_SUB
+        } else if pos == bloodbuzz.indic_table.POS_BELOW_C && cat == bloodbuzz.indic_table.OT_VBlw {
+            buf.infos[i].position = pos
+        } else if pos == bloodbuzz.indic_table.POS_BELOW_C && cat != bloodbuzz.indic_table.OT_A {
+            pos = bloodbuzz.indic_table.POS_AFTER_SUB
+            buf.infos[i].position = pos
+        } else {
+            buf.infos[i].position = pos
+        }
+        i += 1
+    }
+
+    // HarfBuzz buffer.sort(start, end) by position (stable bubble/insertion sort + merge_clusters on swaps!)
+    let k = start + 1
+    while k < end {
+        let item = buf.infos[k]
+        let j = k
+        while j > start && buf.infos[j - 1].position > item.position {
+            buf.infos[j] = buf.infos[j - 1]
+            j -= 1
+        }
+        if j < k {
+            buf.infos[j] = item
+            bloodbuzz.buffer.merge_clusters(mut buf, j, k + 1)
+        }
+        k += 1
+    }
+
+    // Flip left-matra sequence (issue #3863)
+    let first_left = end
+    let last_left = end
+    for idx in start..end {
+        if buf.infos[idx].position == bloodbuzz.indic_table.POS_PRE_M {
+            if first_left == end { first_left = idx }
+            last_left = idx
+        }
+    }
+    if first_left < last_left {
+        bloodbuzz.buffer.reverse_range(mut buf, first_left, last_left + 1)
+        let ii = first_left
+        for jj in first_left..=last_left {
+            if buf.infos[jj].category == bloodbuzz.indic_table.OT_VPre {
+                bloodbuzz.buffer.reverse_range(mut buf, ii, jj + 1)
+                ii = jj + 1
+            }
+        }
+    }
+}
+
+priv fn reorder_myanmar(
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let _ = bloodbuzz.syllabic.insert_dotted_circles(
+        cmap, sel, cfg, mut buf,
+        bloodbuzz.myanmar_machine.SYL_BROKEN,
+        bloodbuzz.indic_table.OT_DOTTEDCIRCLE,
+        false, 0,
+        false, 0,
+        false, 0, 0,
+    )
+
+    let start: u64 = 0
+    while start < buf.infos.len() {
+        let end = bloodbuzz.buffer.next_syllable(buf, start)
+        let stype = buf.infos[start].syllable & 0x0F
+        if stype == bloodbuzz.myanmar_machine.SYL_CONSONANT ||
+           stype == bloodbuzz.myanmar_machine.SYL_BROKEN {
+            initial_reordering_consonant_syllable(start, end, mut buf)
+        }
+        start = end
+    }
+}
+
+/// Apply Myanmar OpenType GSUB shaping (matches HarfRust `ot::shaper::myanmar`).
+pub fn apply_gsub_myanmar(
+    font_data: [u8],
+    face_index: u32,
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    cfg: bloodbuzz.options.ShapeConfig,
+    vc: bloodbuzz.var.VarCoords,
+    mut buf: bloodbuzz.buffer.Buffer,
+    iso_script: u32,
+) {
+    // Setup masks (categories)
+    for i in 0..buf.infos.len() {
+        let cp_info = bloodbuzz.indic_table.get_categories(buf.infos[i].codepoint)
+        buf.infos[i].category = cp_info.cat
+        buf.infos[i].position = 0
+    }
+
+    let gdef_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+    let empty_bytes: Vec<u8> = []
+    let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_bytes.view_of() }
+    let gdef_info = if gdef_opt.is_some() { bloodbuzz.ot.parse_gdef(gdef) } else { bloodbuzz.ot.GdefInfo {} }
+
+    let gsub_opt = bloodbuzz.sfnt.find_table(font_data, face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'))
+    if gsub_opt is .None {
+        // Still run syllable setup & reordering even without GSUB!
+        bloodbuzz.myanmar_machine.find_syllables_myanmar(mut buf)
+        let s: u64 = 0
+        while s < buf.infos.len() {
+            let e = bloodbuzz.buffer.next_syllable(buf, s)
+            bloodbuzz.syllabic.record_syllable_cut(mut buf, s, e)
+            s = e
+        }
+        reorder_myanmar(cmap, sel, cfg, mut buf)
+        bloodbuzz.syllabic.clear_syllables(mut buf)
+        return
+    }
+    let .Some(gsub) = gsub_opt else { return }
+    let .Some(sl_rel) = bloodbuzz.reader.read_u16(gsub, 4) else { return }
+    let .Some(fl_rel) = bloodbuzz.reader.read_u16(gsub, 6) else { return }
+    let .Some(ll_rel) = bloodbuzz.reader.read_u16(gsub, 8) else { return }
+    let .Some(chosen) = bloodbuzz.ot.select_script_for_iso(gsub, sl_rel.to_u64(), iso_script) else { return }
+    let script_off = chosen.off
+    let fl_off = fl_rel.to_u64()
+    let ll_off = ll_rel.to_u64()
+
+    // Stage 0: rvrn
+    let f_rvrn: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'v', 'r', 'n'), req_mask: 0 },
+    ]
+    bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_rvrn.view_of(), false, false, false, mut buf)
+
+    // Pause: setup_syllables
+    bloodbuzz.myanmar_machine.find_syllables_myanmar(mut buf)
+    let s: u64 = 0
+    while s < buf.infos.len() {
+        let e = bloodbuzz.buffer.next_syllable(buf, s)
+        bloodbuzz.syllabic.record_syllable_cut(mut buf, s, e)
+        s = e
+    }
+
+    // Stage 1: locl, ccmp (per_syllable)
+    let f_locl: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('l', 'o', 'c', 'l'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'c', 'm', 'p'), req_mask: 0 },
+    ]
+    bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_locl.view_of(), true, false, false, mut buf)
+
+    // Pause: reorder_myanmar
+    reorder_myanmar(cmap, sel, cfg, mut buf)
+
+    // Stages 2..5: rphf, pref, blwf, pstf one at a time (per_syllable, manual_zwj)
+    let basic_tags: [u32; 4] = [
+        bloodbuzz.reader.tag('r', 'p', 'h', 'f'),
+        bloodbuzz.reader.tag('p', 'r', 'e', 'f'),
+        bloodbuzz.reader.tag('b', 'l', 'w', 'f'),
+        bloodbuzz.reader.tag('p', 's', 't', 'f'),
+    ]
+    for bi in 0..4u64 {
+        let fb: Vec<bloodbuzz.ot.StageFeature> = [
+            bloodbuzz.ot.StageFeature { tag: basic_tags[bi], req_mask: 0 },
+        ]
+        bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, fb.view_of(), true, false, true, mut buf)
+    }
+
+    // Pause: clear_syllables
+    bloodbuzz.syllabic.clear_syllables(mut buf)
+
+    // Stage 6: pres, abvs, blws, psts + common features + user features (manual_zwj)
+    let f_other: Vec<bloodbuzz.ot.StageFeature> = [
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 'r', 'e', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('a', 'b', 'v', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('b', 'l', 'w', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('p', 's', 't', 's'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'l', 'i', 'g'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'a', 'l', 't'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('c', 'l', 'i', 'g'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('l', 'i', 'g', 'a'), req_mask: 0 },
+        bloodbuzz.ot.StageFeature { tag: bloodbuzz.reader.tag('r', 'c', 'l', 't'), req_mask: 0 },
+    ]
+    for u in 0..cfg.features.len() {
+        if cfg.features[u].value != 0 {
+            f_other.push(bloodbuzz.ot.StageFeature { tag: cfg.features[u].tag, req_mask: 0 })
+        }
+    }
+    bloodbuzz.ot.apply_gsub_stage_masked(gsub, ll_off, script_off, fl_off, gdef, gdef_info, cfg, vc, f_other.view_of(), false, false, true, mut buf)
+}

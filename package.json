@@ -10,11 +10,17 @@
   "scripts": {
     "setup": "./scripts/setup-vendor.sh && node scripts/extract-corpus.mjs",
     "extract": "node scripts/extract-corpus.mjs",
+    "build:blood": "blood build bloodbuzz.cli.main --release -o dist/bloodbuzz",
+    "build:wasm": "blood build bloodbuzz --release --opt 3 --emit cdylib --target wasm32-unknown-unknown -o dist/bloodbuzz.wasm",
     "build:oracle": "cargo build --release --manifest-path adapters/harfrust/Cargo.toml",
     "score": "node harness/score.mjs",
+    "score:blood": "node harness/score.mjs --adapter blood",
+    "score:wasm": "node harness/score.mjs --wasm dist/bloodbuzz.wasm",
     "score:oracle": "node harness/score.mjs --adapter harfrust",
     "score:noop": "node harness/score.mjs --adapter noop",
     "bench": "node harness/bench.mjs",
+    "bench:blood": "node harness/bench.mjs --adapter blood",
+    "bench:wasm": "node harness/bench.mjs --wasm dist/bloodbuzz.wasm",
     "bench:oracle": "node harness/bench.mjs --adapter harfrust"
   }
 }

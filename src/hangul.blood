@@ -1,0 +1,259 @@
+namespace bloodbuzz.hangul
+
+pub const JAMO_NONE: u8 = 0
+pub const JAMO_LJMO: u8 = 1
+pub const JAMO_VJMO: u8 = 2
+pub const JAMO_TJMO: u8 = 3
+
+const L_BASE: u32 = 0x1100
+const V_BASE: u32 = 0x1161
+const T_BASE: u32 = 0x11A7
+const L_COUNT: u32 = 19
+const V_COUNT: u32 = 21
+const T_COUNT: u32 = 28
+const N_COUNT: u32 = 588
+const S_COUNT: u32 = 11172
+const S_BASE: u32 = 0xAC00
+
+pub fn is_l(u: u32) -> bool {
+    (u >= 0x1100 && u <= 0x115F) || (u >= 0xA960 && u <= 0xA97C)
+}
+
+pub fn is_v(u: u32) -> bool {
+    (u >= 0x1160 && u <= 0x11A7) || (u >= 0xD7B0 && u <= 0xD7C6)
+}
+
+pub fn is_t(u: u32) -> bool {
+    (u >= 0x11A8 && u <= 0x11FF) || (u >= 0xD7CB && u <= 0xD7FB)
+}
+
+pub fn is_jamo(u: u32) -> bool {
+    is_l(u) || is_v(u) || is_t(u)
+}
+
+priv fn is_combining_l(u: u32) -> bool { u >= L_BASE && u < L_BASE + L_COUNT }
+priv fn is_combining_v(u: u32) -> bool { u >= V_BASE && u < V_BASE + V_COUNT }
+priv fn is_combining_t(u: u32) -> bool { u >= T_BASE + 1 && u < T_BASE + T_COUNT }
+priv fn is_combined_s(u: u32) -> bool { u >= S_BASE && u < S_BASE + S_COUNT }
+priv fn is_hangul_tone(u: u32) -> bool { u == 0x302E || u == 0x302F }
+
+@derive(Copy, Eq)
+pub struct HangulItem {
+    pub cp: u32
+    pub cluster: u32
+    pub jamo_feat: u8
+    pub flags: u32 = 0
+}
+
+priv fn is_zero_width_char(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    vc: bloodbuzz.var.VarCoords,
+    cp: u32,
+) -> bool {
+    if bloodbuzz.cmap.map_nominal(cmap, sel, cp) is .Some(gid) {
+        bloodbuzz.metrics.horizontal_advance_var(font_data, face_index, m, gid, vc) == 0
+    } else {
+        false
+    }
+}
+
+priv fn mark_unsafe_range(mut out: Vec<HangulItem>, start: u64, end: u64) {
+    if end <= start + 1 { return }
+    let min_cl = out[start].cluster
+    for k in (start + 1)..end {
+        if out[k].cluster < min_cl { min_cl = out[k].cluster }
+    }
+    let fl = bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_BREAK | bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_CONCAT
+    for k in start..end {
+        if out[k].cluster != min_cl {
+            out[k].flags = out[k].flags | fl
+        }
+    }
+}
+
+priv fn merge_clusters(mut out: Vec<HangulItem>, start: u64, end: u64) {
+    if end <= start + 1 { return }
+    let min_cl = out[start].cluster
+    for k in (start + 1)..end {
+        if out[k].cluster < min_cl { min_cl = out[k].cluster }
+    }
+    for k in start..end {
+        let it = out[k]
+        out[k] = HangulItem { cp: it.cp, cluster: min_cl, jamo_feat: it.jamo_feat, flags: if it.cluster != min_cl { 0 } else { it.flags } }
+    }
+}
+
+/// Preprocess Hangul syllables and tone marks (matching HarfRust `hangul::preprocess_text_hangul`).
+pub fn preprocess_hangul(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    vc: bloodbuzz.var.VarCoords,
+    cluster_level: u32,
+    items: [bloodbuzz.normalize.NormItem],
+) -> Vec<HangulItem> {
+    let out: Vec<HangulItem> = Vec.with_capacity(items.len() + 4)
+    let start: u64 = 0
+    let end: u64 = 0
+    let idx: u64 = 0
+    let n = items.len()
+
+    while idx < n {
+        let u = items[idx].cp
+        let cl = items[idx].cluster
+
+        if is_hangul_tone(u) {
+            if start < end && end == out.len() {
+                out.push(HangulItem { cp: u, cluster: cl, jamo_feat: JAMO_NONE })
+                mark_unsafe_range(mut out, start, end + 1)
+                if !is_zero_width_char(font_data, face_index, m, cmap, sel, vc, u) {
+                    if cluster_level != 2 {
+                        merge_clusters(mut out, start, end + 1)
+                    }
+                    // Rotate out[start..=end] right by 1 so tone mark moves before syllable
+                    let tone_item = out[end]
+                    let k = end
+                    while k > start {
+                        out[k] = out[k - 1]
+                        k -= 1
+                    }
+                    out[start] = tone_item
+                }
+            } else {
+                if bloodbuzz.cmap.map_nominal(cmap, sel, 0x25CC).is_some() {
+                    let tone_cl = if (cluster_level == 0 || cluster_level == 3) && !out.is_empty() {
+                        out[out.len() - 1].cluster
+                    } else {
+                        cl
+                    }
+                    if !is_zero_width_char(font_data, face_index, m, cmap, sel, vc, u) {
+                        out.push(HangulItem { cp: u, cluster: tone_cl, jamo_feat: JAMO_NONE })
+                        out.push(HangulItem { cp: 0x25CC, cluster: tone_cl, jamo_feat: JAMO_NONE })
+                    } else {
+                        out.push(HangulItem { cp: 0x25CC, cluster: tone_cl, jamo_feat: JAMO_NONE })
+                        out.push(HangulItem { cp: u, cluster: tone_cl, jamo_feat: JAMO_NONE })
+                    }
+                } else {
+                    out.push(HangulItem { cp: u, cluster: cl, jamo_feat: JAMO_NONE })
+                }
+            }
+            start = out.len()
+            end = out.len()
+            idx += 1
+            continue
+        }
+
+        start = out.len()
+
+        if is_l(u) && idx + 1 < n {
+            let l = u
+            let v = items[idx + 1].cp
+            if is_v(v) {
+                let t: u32 = 0
+                let tindex: u32 = 0
+                if idx + 2 < n && is_t(items[idx + 2].cp) {
+                    t = items[idx + 2].cp
+                    tindex = t - T_BASE
+                }
+                let take: u64 = if t != 0 { 3 } else { 2 }
+                if is_combining_l(l) && is_combining_v(v) && (t == 0 || is_combining_t(t)) {
+                    let s = S_BASE + (l - L_BASE) * N_COUNT + (v - V_BASE) * T_COUNT + tindex
+                    if bloodbuzz.cmap.map_nominal(cmap, sel, s).is_some() {
+                        let min_cl = items[idx].cluster
+                        for k in 1..take {
+                            if items[idx + k].cluster < min_cl { min_cl = items[idx + k].cluster }
+                        }
+                        out.push(HangulItem { cp: s, cluster: min_cl, jamo_feat: JAMO_NONE })
+                        end = start + 1
+                        idx += take
+                        continue
+                    }
+                }
+                out.push(HangulItem { cp: l, cluster: items[idx].cluster, jamo_feat: JAMO_LJMO })
+                out.push(HangulItem { cp: v, cluster: items[idx + 1].cluster, jamo_feat: JAMO_VJMO })
+                if t != 0 {
+                    out.push(HangulItem { cp: t, cluster: items[idx + 2].cluster, jamo_feat: JAMO_TJMO })
+                    end = start + 3
+                } else {
+                    end = start + 2
+                }
+                if cluster_level == 0 || cluster_level == 3 {
+                    merge_clusters(mut out, start, end)
+                } else {
+                    mark_unsafe_range(mut out, start, end)
+                }
+                idx += take
+                continue
+            }
+        } else if is_combined_s(u) {
+            let s = u
+            let has_glyph = bloodbuzz.cmap.map_nominal(cmap, sel, s).is_some()
+            let lindex = (s - S_BASE) / N_COUNT
+            let nindex = (s - S_BASE) % N_COUNT
+            let vindex = nindex / T_COUNT
+            let tindex = nindex % T_COUNT
+
+            if tindex == 0 && idx + 1 < n && is_combining_t(items[idx + 1].cp) {
+                let new_tindex = items[idx + 1].cp - T_BASE
+                let new_s = s + new_tindex
+                if bloodbuzz.cmap.map_nominal(cmap, sel, new_s).is_some() {
+                    let min_cl = if items[idx].cluster < items[idx + 1].cluster { items[idx].cluster } else { items[idx + 1].cluster }
+                    out.push(HangulItem { cp: new_s, cluster: min_cl, jamo_feat: JAMO_NONE })
+                    end = start + 1
+                    idx += 2
+                    continue
+                }
+            }
+
+            if !has_glyph || (tindex == 0 && idx + 1 < n && is_t(items[idx + 1].cp)) {
+                let dl = L_BASE + lindex
+                let dv = V_BASE + vindex
+                let dt = T_BASE + tindex
+                if bloodbuzz.cmap.map_nominal(cmap, sel, dl).is_some() &&
+                   bloodbuzz.cmap.map_nominal(cmap, sel, dv).is_some() &&
+                   (tindex == 0 || bloodbuzz.cmap.map_nominal(cmap, sel, dt).is_some()) {
+                    out.push(HangulItem { cp: dl, cluster: cl, jamo_feat: JAMO_LJMO })
+                    out.push(HangulItem { cp: dv, cluster: cl, jamo_feat: JAMO_VJMO })
+                    if tindex != 0 {
+                        out.push(HangulItem { cp: dt, cluster: cl, jamo_feat: JAMO_TJMO })
+                        end = start + 3
+                        idx += 1
+                    } else if has_glyph && idx + 1 < n && is_t(items[idx + 1].cp) {
+                        out.push(HangulItem { cp: items[idx + 1].cp, cluster: items[idx + 1].cluster, jamo_feat: JAMO_TJMO })
+                        end = start + 3
+                        idx += 2
+                    } else {
+                        end = start + 2
+                        idx += 1
+                    }
+                    if cluster_level == 0 || cluster_level == 3 {
+                        merge_clusters(mut out, start, end)
+                    } else {
+                        mark_unsafe_range(mut out, start, end)
+                    }
+                    continue
+                }
+            }
+
+            if has_glyph {
+                out.push(HangulItem { cp: s, cluster: cl, jamo_feat: JAMO_NONE })
+                end = start + 1
+                idx += 1
+                continue
+            }
+        } else if u == 0x25CC {
+            end = start + 1
+        }
+
+        out.push(HangulItem { cp: u, cluster: cl, jamo_feat: JAMO_NONE })
+        idx += 1
+    }
+
+    out
+}

@@ -1,0 +1,410 @@
+namespace bloodbuzz.aat_common
+
+pub const DELETED_GLYPH: u32 = 0xFFFF
+pub const CLASS_END_OF_TEXT: u16 = 0
+pub const CLASS_OUT_OF_BOUNDS: u16 = 1
+pub const CLASS_DELETED_GLYPH: u16 = 2
+pub const START_OF_TEXT: i32 = 0
+pub const MAX_SUBTABLES: u32 = 1024
+
+/// AAT Lookup Table (Formats 0, 2, 4, 6, 8, 10) returning a u16 value.
+pub fn lookup_u16(data: [u8], off: u64, glyph: u16) -> Option<u16> {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(data, off) else { return .None }
+    if fmt == 0 {
+        return bloodbuzz.reader.read_u16(data, off + 2 + glyph.to_u64() * 2)
+    }
+    if fmt == 2 {
+        let .Some(n_units) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        if n_units == 0 { return .None }
+        let base = off + 12
+        // Binary search by first_glyph (segment layout: last_glyph u16, first_glyph u16, value u16 = 6 bytes)
+        let lo: u64 = 0
+        let hi: u64 = n_units.to_u64()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let .Some(fg) = bloodbuzz.reader.read_u16(data, base + mid * 6 + 2) else { return .None }
+            if fg < glyph {
+                lo = mid + 1
+            } else if fg > glyph {
+                hi = mid
+            } else {
+                lo = mid
+                hi = mid
+                break
+            }
+        }
+        let idx = if lo < n_units.to_u64() {
+            let .Some(fg0) = bloodbuzz.reader.read_u16(data, base + lo * 6 + 2) else { return .None }
+            if fg0 == glyph { lo } else if lo > 0 { lo - 1 } else { 0 }
+        } else {
+            n_units.to_u64() - 1
+        }
+        let .Some(lg) = bloodbuzz.reader.read_u16(data, base + idx * 6) else { return .None }
+        let .Some(fg) = bloodbuzz.reader.read_u16(data, base + idx * 6 + 2) else { return .None }
+        if glyph >= fg && glyph <= lg {
+            return bloodbuzz.reader.read_u16(data, base + idx * 6 + 4)
+        }
+        return .None
+    }
+    if fmt == 4 {
+        let .Some(n_units) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        if n_units == 0 { return .None }
+        let base = off + 12
+        let lo: u64 = 0
+        let hi: u64 = n_units.to_u64()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let .Some(fg) = bloodbuzz.reader.read_u16(data, base + mid * 6 + 2) else { return .None }
+            if fg < glyph {
+                lo = mid + 1
+            } else if fg > glyph {
+                hi = mid
+            } else {
+                lo = mid
+                hi = mid
+                break
+            }
+        }
+        let idx = if lo < n_units.to_u64() {
+            let .Some(fg0) = bloodbuzz.reader.read_u16(data, base + lo * 6 + 2) else { return .None }
+            if fg0 == glyph { lo } else if lo > 0 { lo - 1 } else { 0 }
+        } else {
+            n_units.to_u64() - 1
+        }
+        let .Some(lg) = bloodbuzz.reader.read_u16(data, base + idx * 6) else { return .None }
+        let .Some(fg) = bloodbuzz.reader.read_u16(data, base + idx * 6 + 2) else { return .None }
+        if glyph >= fg && glyph <= lg {
+            let .Some(val_off) = bloodbuzz.reader.read_u16(data, base + idx * 6 + 4) else { return .None }
+            return bloodbuzz.reader.read_u16(data, off + val_off.to_u64() + (glyph - fg).to_u64() * 2)
+        }
+        return .None
+    }
+    if fmt == 6 {
+        let .Some(n_units) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        let base = off + 12
+        let lo: u64 = 0
+        let hi: u64 = n_units.to_u64()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let .Some(g) = bloodbuzz.reader.read_u16(data, base + mid * 4) else { return .None }
+            if g < glyph {
+                lo = mid + 1
+            } else if g > glyph {
+                hi = mid
+            } else {
+                return bloodbuzz.reader.read_u16(data, base + mid * 4 + 2)
+            }
+        }
+        return .None
+    }
+    if fmt == 8 {
+        let .Some(first_glyph) = bloodbuzz.reader.read_u16(data, off + 2) else { return .None }
+        let .Some(glyph_count) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        if glyph < first_glyph { return .None }
+        let ix = (glyph - first_glyph).to_u64()
+        if ix >= glyph_count.to_u64() { return .None }
+        return bloodbuzz.reader.read_u16(data, off + 6 + ix * 2)
+    }
+    if fmt == 10 {
+        let .Some(unit_size) = bloodbuzz.reader.read_u16(data, off + 2) else { return .None }
+        let .Some(first_glyph) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        let .Some(glyph_count) = bloodbuzz.reader.read_u16(data, off + 6) else { return .None }
+        if glyph < first_glyph { return .None }
+        let ix = (glyph - first_glyph).to_u64()
+        if ix >= glyph_count.to_u64() { return .None }
+        let voff = off + 8 + ix * unit_size.to_u64()
+        if unit_size == 1 {
+            let .Some(v) = bloodbuzz.reader.read_u8(data, voff) else { return .None }
+            return .Some(v.to_u16())
+        }
+        if unit_size == 2 {
+            return bloodbuzz.reader.read_u16(data, voff)
+        }
+        if unit_size == 4 {
+            let .Some(v) = bloodbuzz.reader.read_u32(data, voff) else { return .None }
+            return .Some((v & 0xFFFF).to_u16())
+        }
+        return .None
+    }
+    .None
+}
+
+/// AAT Lookup Table (Formats 0, 2, 4, 6, 8, 10) returning a u32 value (for kerx Format 6 long tables).
+pub fn lookup_u32(data: [u8], off: u64, glyph: u16) -> Option<u32> {
+    let .Some(fmt) = bloodbuzz.reader.read_u16(data, off) else { return .None }
+    if fmt == 0 {
+        return bloodbuzz.reader.read_u32(data, off + 2 + glyph.to_u64() * 4)
+    }
+    if fmt == 2 {
+        let .Some(n_units) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        if n_units == 0 { return .None }
+        let base = off + 12
+        let lo: u64 = 0
+        let hi: u64 = n_units.to_u64()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let .Some(fg) = bloodbuzz.reader.read_u16(data, base + mid * 8 + 2) else { return .None }
+            if fg < glyph {
+                lo = mid + 1
+            } else if fg > glyph {
+                hi = mid
+            } else {
+                lo = mid
+                hi = mid
+                break
+            }
+        }
+        let idx = if lo < n_units.to_u64() {
+            let .Some(fg0) = bloodbuzz.reader.read_u16(data, base + lo * 8 + 2) else { return .None }
+            if fg0 == glyph { lo } else if lo > 0 { lo - 1 } else { 0 }
+        } else {
+            n_units.to_u64() - 1
+        }
+        let .Some(lg) = bloodbuzz.reader.read_u16(data, base + idx * 8) else { return .None }
+        let .Some(fg) = bloodbuzz.reader.read_u16(data, base + idx * 8 + 2) else { return .None }
+        if glyph >= fg && glyph <= lg {
+            return bloodbuzz.reader.read_u32(data, base + idx * 8 + 4)
+        }
+        return .None
+    }
+    if fmt == 4 {
+        let .Some(n_units) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        if n_units == 0 { return .None }
+        let base = off + 12
+        let lo: u64 = 0
+        let hi: u64 = n_units.to_u64()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let .Some(fg) = bloodbuzz.reader.read_u16(data, base + mid * 6 + 2) else { return .None }
+            if fg < glyph {
+                lo = mid + 1
+            } else if fg > glyph {
+                hi = mid
+            } else {
+                lo = mid
+                hi = mid
+                break
+            }
+        }
+        let idx = if lo < n_units.to_u64() {
+            let .Some(fg0) = bloodbuzz.reader.read_u16(data, base + lo * 6 + 2) else { return .None }
+            if fg0 == glyph { lo } else if lo > 0 { lo - 1 } else { 0 }
+        } else {
+            n_units.to_u64() - 1
+        }
+        let .Some(lg) = bloodbuzz.reader.read_u16(data, base + idx * 6) else { return .None }
+        let .Some(fg) = bloodbuzz.reader.read_u16(data, base + idx * 6 + 2) else { return .None }
+        if glyph >= fg && glyph <= lg {
+            let .Some(val_off) = bloodbuzz.reader.read_u16(data, base + idx * 6 + 4) else { return .None }
+            return bloodbuzz.reader.read_u32(data, off + val_off.to_u64() + (glyph - fg).to_u64() * 4)
+        }
+        return .None
+    }
+    if fmt == 6 {
+        let .Some(n_units) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        let base = off + 12
+        let lo: u64 = 0
+        let hi: u64 = n_units.to_u64()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let .Some(g) = bloodbuzz.reader.read_u16(data, base + mid * 6) else { return .None }
+            if g < glyph {
+                lo = mid + 1
+            } else if g > glyph {
+                hi = mid
+            } else {
+                return bloodbuzz.reader.read_u32(data, base + mid * 6 + 2)
+            }
+        }
+        return .None
+    }
+    if fmt == 8 {
+        let .Some(v) = lookup_u16(data, off, glyph) else { return .None }
+        return .Some(v.to_u32())
+    }
+    if fmt == 10 {
+        let .Some(unit_size) = bloodbuzz.reader.read_u16(data, off + 2) else { return .None }
+        let .Some(first_glyph) = bloodbuzz.reader.read_u16(data, off + 4) else { return .None }
+        let .Some(glyph_count) = bloodbuzz.reader.read_u16(data, off + 6) else { return .None }
+        if glyph < first_glyph { return .None }
+        let ix = (glyph - first_glyph).to_u64()
+        if ix >= glyph_count.to_u64() { return .None }
+        let voff = off + 8 + ix * unit_size.to_u64()
+        if unit_size == 1 {
+            let .Some(v) = bloodbuzz.reader.read_u8(data, voff) else { return .None }
+            return .Some(v.to_u32())
+        }
+        if unit_size == 2 {
+            let .Some(v) = bloodbuzz.reader.read_u16(data, voff) else { return .None }
+            return .Some(v.to_u32())
+        }
+        if unit_size == 4 {
+            return bloodbuzz.reader.read_u32(data, voff)
+        }
+        return .None
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub struct StateEntry {
+    pub new_state: i32
+    pub flags: u16
+    pub payload_off: u64
+}
+
+@derive(Copy, Eq)
+pub struct LegacyStateTable {
+    pub base: u64
+    pub end: u64
+    pub n_classes: u64
+    pub class_first_glyph: u16
+    pub class_count: u16
+    pub class_array_off: u64
+    pub state_array_rel: u64
+    pub entry_table_off: u64
+}
+
+pub fn parse_legacy_state_table(data: [u8], base: u64, end: u64) -> Option<LegacyStateTable> {
+    if end < base + 8 || end > data.len() { return .None }
+    let .Some(state_size) = bloodbuzz.reader.read_u16(data, base) else { return .None }
+    let .Some(class_off) = bloodbuzz.reader.read_u16(data, base + 2) else { return .None }
+    let .Some(state_off) = bloodbuzz.reader.read_u16(data, base + 4) else { return .None }
+    let .Some(entry_off) = bloodbuzz.reader.read_u16(data, base + 6) else { return .None }
+    if state_size == 0 { return .None }
+    let ct_abs = base + class_off.to_u64()
+    if ct_abs + 4 > end { return .None }
+    let .Some(first_glyph) = bloodbuzz.reader.read_u16(data, ct_abs) else { return .None }
+    let .Some(n_glyphs) = bloodbuzz.reader.read_u16(data, ct_abs + 2) else { return .None }
+    if base + state_off.to_u64() > end || base + entry_off.to_u64() > end { return .None }
+    .Some(LegacyStateTable {
+        base: base,
+        end: end,
+        n_classes: state_size.to_u64(),
+        class_first_glyph: first_glyph,
+        class_count: n_glyphs,
+        class_array_off: ct_abs + 4,
+        state_array_rel: state_off.to_u64(),
+        entry_table_off: base + entry_off.to_u64(),
+    })
+}
+
+pub fn legacy_class(data: [u8], st: LegacyStateTable, glyph_id: u32) -> u16 {
+    if glyph_id > 0xFFFF { return CLASS_OUT_OF_BOUNDS }
+    if glyph_id == DELETED_GLYPH { return CLASS_DELETED_GLYPH }
+    let g = glyph_id.to_u16()
+    if g < st.class_first_glyph { return CLASS_OUT_OF_BOUNDS }
+    let ix = (g - st.class_first_glyph).to_u64()
+    if ix >= st.class_count.to_u64() { return CLASS_OUT_OF_BOUNDS }
+    let pos = st.class_array_off + ix
+    if pos >= st.end { return CLASS_OUT_OF_BOUNDS }
+    let .Some(c) = bloodbuzz.reader.read_u8(data, pos) else { return CLASS_OUT_OF_BOUNDS }
+    c.to_u16()
+}
+
+pub fn legacy_entry(data: [u8], st: LegacyStateTable, state: i32, class_in: u16, payload_len: u64) -> Option<StateEntry> {
+    let cls = if class_in.to_u64() >= st.n_classes { CLASS_OUT_OF_BOUNDS.to_u64() } else { class_in.to_u64() }
+    let cell_rel = st.state_array_rel.to_i64() + state.to_i64() * st.n_classes.to_i64() + cls.to_i64()
+    if cell_rel < 0 { return .None }
+    let cell_abs = st.base + cell_rel.to_u64()
+    if cell_abs >= st.end { return .None }
+    let .Some(entry_ix) = bloodbuzz.reader.read_u8(data, cell_abs) else { return .None }
+    let stride = 4 + payload_len
+    let eoff = st.entry_table_off + entry_ix.to_u64() * stride
+    if eoff + stride > st.end { return .None }
+    let .Some(raw_ns) = bloodbuzz.reader.read_u16(data, eoff) else { return .None }
+    let .Some(flags) = bloodbuzz.reader.read_u16(data, eoff + 2) else { return .None }
+    let diff = raw_ns.to_i32() - st.state_array_rel.to_i32()
+    let new_state = diff / st.n_classes.to_i32()
+    .Some(StateEntry { new_state: new_state, flags: flags, payload_off: eoff + 4 })
+}
+
+@derive(Copy, Eq)
+pub struct ExtStateTable {
+    pub base: u64
+    pub end: u64
+    pub n_classes: u64
+    pub class_table_off: u64
+    pub state_array_off: u64
+    pub entry_table_off: u64
+}
+
+pub fn parse_ext_state_table(data: [u8], base: u64, end: u64) -> Option<ExtStateTable> {
+    if end < base + 16 || end > data.len() { return .None }
+    let .Some(n_classes) = bloodbuzz.reader.read_u32(data, base) else { return .None }
+    let .Some(class_off) = bloodbuzz.reader.read_u32(data, base + 4) else { return .None }
+    let .Some(state_off) = bloodbuzz.reader.read_u32(data, base + 8) else { return .None }
+    let .Some(entry_off) = bloodbuzz.reader.read_u32(data, base + 12) else { return .None }
+    if n_classes == 0 { return .None }
+    if base + class_off.to_u64() >= end || base + state_off.to_u64() > end || base + entry_off.to_u64() > end {
+        return .None
+    }
+    .Some(ExtStateTable {
+        base: base,
+        end: end,
+        n_classes: n_classes.to_u64(),
+        class_table_off: base + class_off.to_u64(),
+        state_array_off: base + state_off.to_u64(),
+        entry_table_off: base + entry_off.to_u64(),
+    })
+}
+
+pub fn ext_class(data: [u8], st: ExtStateTable, glyph_id: u32) -> u16 {
+    if glyph_id > 0xFFFF { return CLASS_OUT_OF_BOUNDS }
+    if glyph_id == DELETED_GLYPH { return CLASS_DELETED_GLYPH }
+    let slice = data[st.class_table_off..st.end]
+    lookup_u16(slice, 0, glyph_id.to_u16()) ?? CLASS_OUT_OF_BOUNDS
+}
+
+pub fn ext_entry(data: [u8], st: ExtStateTable, state: i32, class_in: u16, payload_len: u64) -> Option<StateEntry> {
+    if state < 0 { return .None }
+    let cls = if class_in.to_u64() >= st.n_classes { CLASS_OUT_OF_BOUNDS.to_u64() } else { class_in.to_u64() }
+    let cell_idx = state.to_u64() * st.n_classes + cls
+    let cell_off = st.state_array_off + cell_idx * 2
+    if cell_off + 2 > st.end { return .None }
+    let .Some(entry_ix) = bloodbuzz.reader.read_u16(data, cell_off) else { return .None }
+    let stride = 4 + payload_len
+    let eoff = st.entry_table_off + entry_ix.to_u64() * stride
+    if eoff + stride > st.end { return .None }
+    let .Some(raw_ns) = bloodbuzz.reader.read_u16(data, eoff) else { return .None }
+    let .Some(flags) = bloodbuzz.reader.read_u16(data, eoff + 2) else { return .None }
+    .Some(StateEntry { new_state: raw_ns.to_i32(), flags: flags, payload_off: eoff + 4 })
+}
+
+/// Match an `ltag` entry at `index` against `raw_lang` (already lowercased with `_` -> `-`),
+/// matching HarfRust `Language::matching_prefix_len`.
+pub fn ltag_matches(ltag: [u8], index: u16, raw_lang: str) -> bool {
+    let .Some(num_tags) = bloodbuzz.reader.read_u32(ltag, 8) else { return false }
+    if index.to_u32() >= num_tags { return false }
+    let rec = 12 + index.to_u64() * 4
+    let .Some(off) = bloodbuzz.reader.read_u16(ltag, rec) else { return false }
+    let .Some(len) = bloodbuzz.reader.read_u16(ltag, rec + 2) else { return false }
+    let start = off.to_u64()
+    let end = start + len.to_u64()
+    if end > ltag.len() { return false }
+    if len == 0 || ltag[start] == 0 {
+        return raw_lang.is_empty()
+    }
+    if raw_lang.is_empty() { return false }
+    let matched: u64 = 0
+    let max_n = if len.to_u64() < 255 { len.to_u64() } else { 255 }
+    for i in 0..max_n {
+        let b = ltag[start + i]
+        let cb: u8 = if b == '_' { '-' } else if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        let is_alnum = (cb >= 'a' && cb <= 'z') || (cb >= '0' && cb <= '9')
+        if !is_alnum && cb != '-' {
+            break
+        }
+        if matched >= raw_lang.len() || raw_lang.byte(matched) != cb {
+            return false
+        }
+        matched += 1
+    }
+    matched == raw_lang.len() || (matched < raw_lang.len() && raw_lang.byte(matched) == '-')
+}
+
+/// Blocklist specific broken morx tables (exact match with HarfBuzz/HarfRust).
+pub fn is_morx_blocklisted(morx_len: u32, gsub_len: u32, gdef_len: u32) -> bool {
+    // AALMAGHRIBI.ttf — https://github.com/harfbuzz/harfbuzz/issues/4108
+    morx_len == 19892 && gsub_len == 2794 && gdef_len == 340
+}

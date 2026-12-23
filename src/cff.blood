@@ -1,0 +1,442 @@
+namespace bloodbuzz.cff
+
+/// Decode a CFF INDEX starting at `off`. Returns `(count, off_size, offsets_start, data_start, next_off)`.
+@derive(Copy, Eq)
+priv struct CffIndex {
+    pub count: u64
+    pub off_size: u64
+    pub offsets_start: u64
+    pub data_start: u64
+    pub next_off: u64
+}
+
+priv fn read_off(cff: [u8], pos: u64, off_size: u64) -> Option<u64> {
+    if pos + off_size > cff.len() { return .None }
+    let v: u64 = 0
+    for i in 0..off_size {
+        v = (v << 8) | cff[pos + i].to_u64()
+    }
+    .Some(v)
+}
+
+priv fn parse_index(cff: [u8], off: u64) -> Option<CffIndex> {
+    let .Some(count16) = bloodbuzz.reader.read_u16(cff, off) else { return .None }
+    let count = count16.to_u64()
+    if count == 0 {
+        return .Some(CffIndex {
+            count: 0,
+            off_size: 0,
+            offsets_start: off + 2,
+            data_start: off + 2,
+            next_off: off + 2,
+        })
+    }
+    let .Some(os8) = bloodbuzz.reader.read_u8(cff, off + 2) else { return .None }
+    let off_size = os8.to_u64()
+    if off_size < 1 || off_size > 4 { return .None }
+    let offsets_start = off + 3
+    let offsets_bytes = (count + 1) * off_size
+    if offsets_start + offsets_bytes > cff.len() { return .None }
+    let .Some(last_off) = read_off(cff, offsets_start + count * off_size, off_size) else { return .None }
+    if last_off < 1 { return .None }
+    let data_start = offsets_start + offsets_bytes - 1
+    let next_off = data_start + last_off
+    if next_off > cff.len() { return .None }
+    .Some(CffIndex {
+        count: count,
+        off_size: off_size,
+        offsets_start: offsets_start,
+        data_start: data_start,
+        next_off: next_off,
+    })
+}
+
+priv fn index_entry(cff: [u8], idx: CffIndex, i: u64) -> Option<[u8]> {
+    if i >= idx.count { return .None }
+    let .Some(o0) = read_off(cff, idx.offsets_start + i * idx.off_size, idx.off_size) else { return .None }
+    let .Some(o1) = read_off(cff, idx.offsets_start + (i + 1) * idx.off_size, idx.off_size) else { return .None }
+    if o0 < 1 || o1 < o0 { return .None }
+    let start = idx.data_start + o0
+    let end = idx.data_start + o1
+    if end > cff.len() { return .None }
+    .Some(cff[start..end])
+}
+
+@derive(Copy, Eq)
+priv struct TopDictInfo {
+    pub charset_off: u64
+    pub is_cid: bool
+}
+
+/// Scan CFF Top DICT bytes to find `charset` (op 15) and detect CID-keyed `ROS` (op 12 30).
+priv fn parse_top_dict(dict: [u8]) -> TopDictInfo {
+    let charset_off: u64 = 0
+    let is_cid = false
+    let last_int: i64 = 0
+    let i: u64 = 0
+    while i < dict.len() {
+        let b0 = dict[i]
+        if b0 <= 21 {
+            // Operator
+            if b0 == 12 {
+                if i + 1 < dict.len() {
+                    let b1 = dict[i + 1]
+                    if b1 == 30 { is_cid = true }
+                    i += 2
+                } else {
+                    break
+                }
+            } else {
+                if b0 == 15 && last_int >= 0 {
+                    charset_off = last_int.to_u64()
+                }
+                i += 1
+            }
+        } else if b0 == 28 {
+            if i + 3 > dict.len() { break }
+            let hi = dict[i + 1].to_i64()
+            let lo = dict[i + 2].to_i64()
+            let raw = (hi << 8) | lo
+            last_int = if raw >= 32768 { raw - 65536 } else { raw }
+            i += 3
+        } else if b0 == 29 {
+            if i + 5 > dict.len() { break }
+            let raw = (dict[i + 1].to_u64() << 24) | (dict[i + 2].to_u64() << 16) | (dict[i + 3].to_u64() << 8) | dict[i + 4].to_u64()
+            last_int = if raw >= 2147483648 { raw.to_i64() - 4294967296 } else { raw.to_i64() }
+            i += 5
+        } else if b0 == 30 {
+            // Real number: skip nibbles until 0xF
+            i += 1
+            while i < dict.len() {
+                let nb = dict[i]
+                i += 1
+                if (nb & 0x0F) == 0x0F || ((nb >> 4) & 0x0F) == 0x0F { break }
+            }
+        } else if b0 >= 32 && b0 <= 246 {
+            last_int = b0.to_i64() - 139
+            i += 1
+        } else if b0 >= 247 && b0 <= 250 {
+            if i + 2 > dict.len() { break }
+            last_int = (b0.to_i64() - 247) * 256 + dict[i + 1].to_i64() + 108
+            i += 2
+        } else if b0 >= 251 && b0 <= 254 {
+            if i + 2 > dict.len() { break }
+            last_int = -(b0.to_i64() - 251) * 256 - dict[i + 1].to_i64() - 108
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    TopDictInfo { charset_off: charset_off, is_cid: is_cid }
+}
+
+/// Resolve glyph ID -> CFF String ID (SID) via the CFF Charset table.
+priv fn gid_to_sid(cff: [u8], charset_off: u64, gid: u32) -> Option<u32> {
+    if gid == 0 { return .Some(0) }
+    if charset_off == 0 {
+        // ISOAdobe predefined charset: SID == GID for 0..228
+        if gid <= 228 { return .Some(gid) }
+        return .None
+    }
+    if charset_off == 1 || charset_off == 2 {
+        // Expert / ExpertSubset predefined charsets (rare; fallback)
+        return .None
+    }
+    let .Some(fmt) = bloodbuzz.reader.read_u8(cff, charset_off) else { return .None }
+    if fmt == 0 {
+        let .Some(sid) = bloodbuzz.reader.read_u16(cff, charset_off + 1 + (gid - 1).to_u64() * 2) else { return .None }
+        return .Some(sid.to_u32())
+    }
+    if fmt == 1 {
+        let pos = charset_off + 1
+        let cur_gid: u32 = 1
+        while pos + 3 <= cff.len() {
+            let .Some(first) = bloodbuzz.reader.read_u16(cff, pos) else { return .None }
+            let n_left = cff[pos + 2].to_u32()
+            if gid >= cur_gid && gid <= cur_gid + n_left {
+                return .Some(first.to_u32() + (gid - cur_gid))
+            }
+            cur_gid += n_left + 1
+            pos += 3
+        }
+        return .None
+    }
+    if fmt == 2 {
+        let pos = charset_off + 1
+        let cur_gid: u32 = 1
+        while pos + 4 <= cff.len() {
+            let .Some(first) = bloodbuzz.reader.read_u16(cff, pos) else { return .None }
+            let .Some(n_left) = bloodbuzz.reader.read_u16(cff, pos + 2) else { return .None }
+            if gid >= cur_gid && gid <= cur_gid + n_left.to_u32() {
+                return .Some(first.to_u32() + (gid - cur_gid))
+            }
+            cur_gid += n_left.to_u32() + 1
+            pos += 4
+        }
+        return .None
+    }
+    .None
+}
+
+/// Look up a glyph's name from the `CFF ` table (version 1).
+pub fn glyph_name(data: [u8], face_index: u32, gid: u32) -> Option<str> {
+    let .Some(cff) = bloodbuzz.sfnt.find_table(data, face_index, bloodbuzz.reader.tag('C', 'F', 'F', ' ')) else {
+        return .None
+    }
+    let .Some(major) = bloodbuzz.reader.read_u8(cff, 0) else { return .None }
+    if major != 1 { return .None }
+    let .Some(hdr_size) = bloodbuzz.reader.read_u8(cff, 2) else { return .None }
+
+    let .Some(name_idx) = parse_index(cff, hdr_size.to_u64()) else { return .None }
+    let .Some(top_dict_idx) = parse_index(cff, name_idx.next_off) else { return .None }
+    let .Some(string_idx) = parse_index(cff, top_dict_idx.next_off) else { return .None }
+
+    let .Some(top_dict) = index_entry(cff, top_dict_idx, 0) else { return .None }
+    let info = parse_top_dict(top_dict)
+    if info.is_cid { return .None }
+
+    let .Some(sid) = gid_to_sid(cff, info.charset_off, gid) else { return .None }
+    if sid < 391 {
+        return std_string(sid)
+    }
+    let .Some(sbytes) = index_entry(cff, string_idx, (sid - 391).to_u64()) else { return .None }
+    let s = std.text.from_utf8_slice(sbytes) catch { std.Malformed { .. } => return .None }
+    if s.is_empty() { return .None }
+    .Some(s)
+}
+
+/// CFF Standard Strings (SID 0..390, per Adobe Technical Note #5176 Appendix A).
+priv fn std_string(sid: u32) -> Option<str> {
+    match sid {
+        0 => .Some(".notdef"),
+        1 => .Some("space"),
+        2 => .Some("exclam"),
+        3 => .Some("quotedbl"),
+        4 => .Some("numbersign"),
+        5 => .Some("dollar"),
+        6 => .Some("percent"),
+        7 => .Some("ampersand"),
+        8 => .Some("quoteright"),
+        9 => .Some("parenleft"),
+        10 => .Some("parenright"),
+        11 => .Some("asterisk"),
+        12 => .Some("plus"),
+        13 => .Some("comma"),
+        14 => .Some("hyphen"),
+        15 => .Some("period"),
+        16 => .Some("slash"),
+        17 => .Some("zero"),
+        18 => .Some("one"),
+        19 => .Some("two"),
+        20 => .Some("three"),
+        21 => .Some("four"),
+        22 => .Some("five"),
+        23 => .Some("six"),
+        24 => .Some("seven"),
+        25 => .Some("eight"),
+        26 => .Some("nine"),
+        27 => .Some("colon"),
+        28 => .Some("semicolon"),
+        29 => .Some("less"),
+        30 => .Some("equal"),
+        31 => .Some("greater"),
+        32 => .Some("question"),
+        33 => .Some("at"),
+        34 => .Some("A"),
+        35 => .Some("B"),
+        36 => .Some("C"),
+        37 => .Some("D"),
+        38 => .Some("E"),
+        39 => .Some("F"),
+        40 => .Some("G"),
+        41 => .Some("H"),
+        42 => .Some("I"),
+        43 => .Some("J"),
+        44 => .Some("K"),
+        45 => .Some("L"),
+        46 => .Some("M"),
+        47 => .Some("N"),
+        48 => .Some("O"),
+        49 => .Some("P"),
+        50 => .Some("Q"),
+        51 => .Some("R"),
+        52 => .Some("S"),
+        53 => .Some("T"),
+        54 => .Some("U"),
+        55 => .Some("V"),
+        56 => .Some("W"),
+        57 => .Some("X"),
+        58 => .Some("Y"),
+        59 => .Some("Z"),
+        60 => .Some("bracketleft"),
+        61 => .Some("backslash"),
+        62 => .Some("bracketright"),
+        63 => .Some("asciicircum"),
+        64 => .Some("underscore"),
+        65 => .Some("quoteleft"),
+        66 => .Some("a"),
+        67 => .Some("b"),
+        68 => .Some("c"),
+        69 => .Some("d"),
+        70 => .Some("e"),
+        71 => .Some("f"),
+        72 => .Some("g"),
+        73 => .Some("h"),
+        74 => .Some("i"),
+        75 => .Some("j"),
+        76 => .Some("k"),
+        77 => .Some("l"),
+        78 => .Some("m"),
+        79 => .Some("n"),
+        80 => .Some("o"),
+        81 => .Some("p"),
+        82 => .Some("q"),
+        83 => .Some("r"),
+        84 => .Some("s"),
+        85 => .Some("t"),
+        86 => .Some("u"),
+        87 => .Some("v"),
+        88 => .Some("w"),
+        89 => .Some("x"),
+        90 => .Some("y"),
+        91 => .Some("z"),
+        92 => .Some("braceleft"),
+        93 => .Some("bar"),
+        94 => .Some("braceright"),
+        95 => .Some("asciitilde"),
+        96 => .Some("exclamdown"),
+        97 => .Some("cent"),
+        98 => .Some("sterling"),
+        99 => .Some("fraction"),
+        100 => .Some("yen"),
+        101 => .Some("florin"),
+        102 => .Some("section"),
+        103 => .Some("currency"),
+        104 => .Some("quotesingle"),
+        105 => .Some("quotedblleft"),
+        106 => .Some("guillemotleft"),
+        107 => .Some("guilsinglleft"),
+        108 => .Some("guilsinglright"),
+        109 => .Some("fi"),
+        110 => .Some("fl"),
+        111 => .Some("endash"),
+        112 => .Some("dagger"),
+        113 => .Some("daggerdbl"),
+        114 => .Some("periodcentered"),
+        115 => .Some("paragraph"),
+        116 => .Some("bullet"),
+        117 => .Some("quotesinglbase"),
+        118 => .Some("quotedblbase"),
+        119 => .Some("quotedblright"),
+        120 => .Some("guillemotright"),
+        121 => .Some("ellipsis"),
+        122 => .Some("perthousand"),
+        123 => .Some("questiondown"),
+        124 => .Some("grave"),
+        125 => .Some("acute"),
+        126 => .Some("circumflex"),
+        127 => .Some("tilde"),
+        128 => .Some("macron"),
+        129 => .Some("breve"),
+        130 => .Some("dotaccent"),
+        131 => .Some("dieresis"),
+        132 => .Some("ring"),
+        133 => .Some("cedilla"),
+        134 => .Some("hungarumlaut"),
+        135 => .Some("ogonek"),
+        136 => .Some("caron"),
+        137 => .Some("emdash"),
+        138 => .Some("AE"),
+        139 => .Some("ordfeminine"),
+        140 => .Some("Lslash"),
+        141 => .Some("Oslash"),
+        142 => .Some("OE"),
+        143 => .Some("ordmasculine"),
+        144 => .Some("ae"),
+        145 => .Some("dotlessi"),
+        146 => .Some("lslash"),
+        147 => .Some("oslash"),
+        148 => .Some("oe"),
+        149 => .Some("germandbls"),
+        150 => .Some("onesuperior"),
+        151 => .Some("logicalnot"),
+        152 => .Some("mu"),
+        153 => .Some("trademark"),
+        154 => .Some("Eth"),
+        155 => .Some("onehalf"),
+        156 => .Some("plusminus"),
+        157 => .Some("Thorn"),
+        158 => .Some("onequarter"),
+        159 => .Some("divide"),
+        160 => .Some("brokenbar"),
+        161 => .Some("degree"),
+        162 => .Some("thorn"),
+        163 => .Some("threequarters"),
+        164 => .Some("twosuperior"),
+        165 => .Some("registered"),
+        166 => .Some("minus"),
+        167 => .Some("eth"),
+        168 => .Some("multiply"),
+        169 => .Some("threesuperior"),
+        170 => .Some("copyright"),
+        171 => .Some("Aacute"),
+        172 => .Some("Acircumflex"),
+        173 => .Some("Adieresis"),
+        174 => .Some("Agrave"),
+        175 => .Some("Aring"),
+        176 => .Some("Atilde"),
+        177 => .Some("Ccedilla"),
+        178 => .Some("Eacute"),
+        179 => .Some("Ecircumflex"),
+        180 => .Some("Edieresis"),
+        181 => .Some("Egrave"),
+        182 => .Some("Iacute"),
+        183 => .Some("Icircumflex"),
+        184 => .Some("Idieresis"),
+        185 => .Some("Igrave"),
+        186 => .Some("Ntilde"),
+        187 => .Some("Oacute"),
+        188 => .Some("Ocircumflex"),
+        189 => .Some("Odieresis"),
+        190 => .Some("Ograve"),
+        191 => .Some("Otilde"),
+        192 => .Some("Scaron"),
+        193 => .Some("Uacute"),
+        194 => .Some("Ucircumflex"),
+        195 => .Some("Udieresis"),
+        196 => .Some("Ugrave"),
+        197 => .Some("Yacute"),
+        198 => .Some("Ydieresis"),
+        199 => .Some("Zcaron"),
+        200 => .Some("aacute"),
+        201 => .Some("acircumflex"),
+        202 => .Some("adieresis"),
+        203 => .Some("agrave"),
+        204 => .Some("aring"),
+        205 => .Some("atilde"),
+        206 => .Some("ccedilla"),
+        207 => .Some("eacute"),
+        208 => .Some("ecircumflex"),
+        209 => .Some("edieresis"),
+        210 => .Some("egrave"),
+        211 => .Some("iacute"),
+        212 => .Some("icircumflex"),
+        213 => .Some("idieresis"),
+        214 => .Some("igrave"),
+        215 => .Some("ntilde"),
+        216 => .Some("oacute"),
+        217 => .Some("ocircumflex"),
+        218 => .Some("odieresis"),
+        219 => .Some("ograve"),
+        220 => .Some("otilde"),
+        221 => .Some("scaron"),
+        222 => .Some("uacute"),
+        223 => .Some("ucircumflex"),
+        224 => .Some("udieresis"),
+        225 => .Some("ugrave"),
+        226 => .Some("yacute"),
+        227 => .Some("ydieresis"),
+        228 => .Some("zcaron"),
+        _ => .None,
+    }
+}

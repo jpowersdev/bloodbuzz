@@ -1,0 +1,1745 @@
+namespace bloodbuzz.shape
+
+/// Unicode space fallback classification (matching HarfRust `unicode::space_fallback`).
+priv fn space_fallback_type(cp: u32) -> u8 {
+    match cp {
+        0x0020 => 18, // SPACE
+        0x00A0 => 18, // NO-BREAK SPACE
+        0x2000 => 2,  // EN QUAD (EM/2)
+        0x2001 => 1,  // EM QUAD (EM)
+        0x2002 => 2,  // EN SPACE (EM/2)
+        0x2003 => 1,  // EM SPACE (EM)
+        0x2004 => 3,  // THREE-PER-EM SPACE
+        0x2005 => 4,  // FOUR-PER-EM SPACE
+        0x2006 => 6,  // SIX-PER-EM SPACE
+        0x2007 => 19, // FIGURE SPACE
+        0x2008 => 20, // PUNCTUATION SPACE
+        0x2009 => 5,  // THIN SPACE (EM/5)
+        0x200A => 16, // HAIR SPACE (EM/16)
+        0x202F => 21, // NARROW NO-BREAK SPACE (SPACE/2)
+        0x205F => 17, // MEDIUM MATHEMATICAL SPACE (4/18 EM)
+        0x3000 => 1,  // IDEOGRAPHIC SPACE (EM)
+        _ => 0,
+    }
+}
+
+priv fn fallback_space_advance(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    space_type: u8,
+    base_adv: i32,
+    is_vertical: bool,
+) -> i32 {
+    if space_type == 1 || space_type == 2 || space_type == 3 || space_type == 4 ||
+       space_type == 5 || space_type == 6 || space_type == 16 {
+        let div = space_type.to_i32()
+        let length = (m.upem.to_i32() + div / 2) / div
+        if is_vertical {
+            return -bloodbuzz.metrics.scale_y(m, length)
+        }
+        return bloodbuzz.metrics.scale_x(m, length)
+    }
+    if space_type == 17 {
+        let length = (m.upem.to_i64() * 4 / 18).to_i32()
+        if is_vertical {
+            return -bloodbuzz.metrics.scale_y(m, length)
+        }
+        return bloodbuzz.metrics.scale_x(m, length)
+    }
+    if space_type == 19 {
+        for d in 0x30u32..=0x39u32 {
+            if bloodbuzz.cmap.map_nominal(cmap, sel, d) is .Some(g) {
+                if is_vertical {
+                    return bloodbuzz.metrics.vertical_advance(font_data, face_index, m, g)
+                }
+                return bloodbuzz.metrics.horizontal_advance(font_data, face_index, m, g)
+            }
+        }
+        return base_adv
+    }
+    if space_type == 20 {
+        if bloodbuzz.cmap.map_nominal(cmap, sel, 0x2E) is .Some(g) {
+            if is_vertical {
+                return bloodbuzz.metrics.vertical_advance(font_data, face_index, m, g)
+            }
+            return bloodbuzz.metrics.horizontal_advance(font_data, face_index, m, g)
+        }
+        if bloodbuzz.cmap.map_nominal(cmap, sel, 0x2C) is .Some(g) {
+            if is_vertical {
+                return bloodbuzz.metrics.vertical_advance(font_data, face_index, m, g)
+            }
+            return bloodbuzz.metrics.horizontal_advance(font_data, face_index, m, g)
+        }
+        return base_adv
+    }
+    if space_type == 21 {
+        return base_adv / 2
+    }
+    base_adv
+}
+
+/// Guess first non-Common/Inherited/Unknown Unicode script in `codepoints`.
+priv fn guess_script(codepoints: [u32]) -> u32 {
+    for i in 0..codepoints.len() {
+        let sc = bloodbuzz.unicode.script(codepoints[i])
+        if sc != bloodbuzz.unicode.SCRIPT_COMMON &&
+           sc != bloodbuzz.unicode.SCRIPT_INHERITED &&
+           sc != bloodbuzz.unicode.SCRIPT_UNKNOWN {
+            return sc
+        }
+    }
+    bloodbuzz.unicode.SCRIPT_COMMON
+}
+
+/// UTF-8 byte length of a Unicode scalar value (for `--utf8-clusters`).
+priv fn utf8_len(cp: u32) -> u32 {
+    if cp < 0x80 { return 1 }
+    if cp < 0x800 { return 2 }
+    if cp < 0x10000 { return 3 }
+    4
+}
+
+/// Map a codepoint through cmap with HarfBuzz hyphen fallback (`U+2011 -> U+2010 -> U+002D`).
+priv fn map_with_fallbacks(cmap: [u8], sel: bloodbuzz.cmap.CmapSelection, cp: u32) -> Option<u32> {
+    if bloodbuzz.cmap.map_nominal(cmap, sel, cp) is .Some(g) {
+        return .Some(g)
+    }
+    if cp == 0x2011 {
+        if bloodbuzz.cmap.map_nominal(cmap, sel, 0x2010) is .Some(g) { return .Some(g) }
+        if bloodbuzz.cmap.map_nominal(cmap, sel, 0x002D) is .Some(g) { return .Some(g) }
+    }
+    .None
+}
+
+/// Reusable per-(font, options, script, direction) ShapePlan cache (zero-unsafe, pure value).
+pub struct ShapePlanCache {
+    pub valid: bool = false
+    pub font_key: str = ""
+    pub opts_str: str = ""
+    pub raw_cfg: bloodbuzz.options.ShapeConfig = bloodbuzz.options.ShapeConfig {}
+    pub iso_script: u32 = 0
+    pub dir_code: u8 = 0
+    pub vc: bloodbuzz.var.VarCoords = bloodbuzz.var.VarCoords {}
+    pub m: bloodbuzz.metrics.FontMetrics = bloodbuzz.metrics.FontMetrics {
+        upem: 1000,
+        num_glyphs: 0,
+        num_hmetrics: 0,
+        num_vmetrics: 0,
+        ascender: 0.0,
+        descender: 0.0,
+        scale_x: 1000,
+        scale_y: 1000,
+    }
+    pub gdef_info: bloodbuzz.ot.GdefInfo = bloodbuzz.ot.GdefInfo {}
+    pub has_gsub_table: bool = false
+    pub has_gpos_table: bool = false
+    pub has_kerx_table: bool = false
+    pub has_gpos_kern: bool = false
+    pub disable_gpos: bool = false
+    pub apply_morx: bool = false
+    pub kern_info: bloodbuzz.kern.KernInfo = bloodbuzz.kern.KernInfo {}
+    pub gsub_chosen_tag: Option<u32> = .None
+    pub cmap_span: Option<bloodbuzz.sfnt.TableSpan> = .None
+    pub hmtx_span: Option<bloodbuzz.sfnt.TableSpan> = .None
+    pub hvar_span: Option<bloodbuzz.sfnt.TableSpan> = .None
+    pub gdef_span: Option<bloodbuzz.sfnt.TableSpan> = .None
+    pub gsub_span: Option<bloodbuzz.sfnt.TableSpan> = .None
+    pub gpos_span: Option<bloodbuzz.sfnt.TableSpan> = .None
+    pub cmap_sel: Option<bloodbuzz.cmap.CmapSelection> = .None
+    pub space_gid_opt: Option<u32> = .None
+    pub zwnj_gid_opt: Option<u32> = .None
+    /// Direct lookup table for ASCII `0..128` -> `gid` (`0` = unmapped/fallback).
+    pub ascii_cmap: Vec<u32> = []
+    /// Direct lookup table for Arabic `0x0600..0x0700` -> `(plain_flag << 31) | gid`.
+    pub arab_cmap: Vec<u32> = []
+    /// Direct lookup table for Devanagari `0x0900..0x0980` -> `gid` (`0` = unmapped/fallback).
+    pub deva_cmap: Vec<u32> = []
+    /// Flat `gid -> gdef_class` table (`num_glyphs` bytes).
+    pub gdef_map: Vec<u8> = []
+    /// Flat `gid -> scaled horizontal advance` cache (`-1` = unpopulated).
+    pub hadv_cache: Vec<i32> = []
+    /// Reusable shaping buffer (avoids per-line Vec allocation).
+    pub scratch_buf: bloodbuzz.buffer.Buffer = bloodbuzz.buffer.Buffer {}
+    pub gsub_plan: bloodbuzz.ot.GsubPlanCache = bloodbuzz.ot.GsubPlanCache {}
+    pub indic_plan: bloodbuzz.indic.IndicPlanCache = bloodbuzz.indic.IndicPlanCache {}
+    pub gpos_plan: bloodbuzz.gpos.GposPlanCache = bloodbuzz.gpos.GposPlanCache {}
+}
+
+priv fn dir_to_u8(d: bloodbuzz.options.Direction) -> u8 {
+    match d {
+        .Ltr => 1,
+        .Rtl => 2,
+        .Ttb => 3,
+        .Btt => 4,
+        .Invalid => 0,
+    }
+}
+
+/// Pure, Wasm-clean OpenType shaper entrypoint.
+pub fn shape_bytes(font_data: [u8], codepoints: [u32], opts_str: str) -> str {
+    let dummy = ShapePlanCache {}
+    let out = std.bytes.Bytes.with_capacity(codepoints.len() * 16 + 16)
+    shape_bytes_cached_into("", font_data, codepoints, opts_str, mut dummy, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// OpenType shaper entrypoint with caller-owned reusable `ShapePlanCache` (identical output to `shape_bytes`).
+pub fn shape_bytes_cached(
+    font_key: str,
+    font_data: [u8],
+    codepoints: [u32],
+    opts_str: str,
+    mut cache: ShapePlanCache,
+) -> str {
+    let out = std.bytes.Bytes.with_capacity(codepoints.len() * 16 + 16)
+    shape_bytes_cached_into(font_key, font_data, codepoints, opts_str, mut cache, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Zero-copy shaper entrypoint appending serialized `hb-shape` output directly into `out`.
+pub fn shape_bytes_cached_into(
+    font_key: str,
+    font_data: [u8],
+    codepoints: [u32],
+    opts_str: str,
+    mut cache: ShapePlanCache,
+    mut out: std.bytes.Bytes,
+) {
+    shape_bytes_cached_into_inner(font_key, font_data, codepoints, opts_str, false, mut cache, mut out)
+}
+
+/// Fast zero-clone entrypoint when caller already verified `cache.valid && cache.font_key == font && cache.opts_str == opts`.
+pub fn shape_bytes_cached_hit_into(
+    font_data: [u8],
+    codepoints: [u32],
+    mut cache: ShapePlanCache,
+    mut out: std.bytes.Bytes,
+) {
+    shape_bytes_cached_into_inner("", font_data, codepoints, "", true, mut cache, mut out)
+}
+
+priv fn shape_bytes_cached_into_inner(
+    font_key: str,
+    font_data: [u8],
+    codepoints: [u32],
+    opts_str: str,
+    known_opts_hit: bool,
+    mut cache: ShapePlanCache,
+    mut out: std.bytes.Bytes,
+) {
+    let opts_hit = known_opts_hit || (font_key.len() > 0 && cache.valid && cache.opts_str == opts_str && cache.font_key == font_key)
+    let cfg = if opts_hit {
+        let tmp = move cache.raw_cfg
+        cache.raw_cfg = bloodbuzz.options.ShapeConfig {}
+        move tmp
+    } else {
+        bloodbuzz.options.parse_options(opts_str)
+    }
+    let orig_cfg_dir = cfg.direction
+
+    // 0. Guess script & direction if not explicitly provided
+    let iso_script = if cfg.has_script { cfg.script_tag } else { guess_script(codepoints) }
+    if cfg.direction == .Invalid {
+        cfg.direction = if bloodbuzz.unicode.script_is_rtl(iso_script) {
+            bloodbuzz.options.Direction.Rtl
+        } else {
+            bloodbuzz.options.Direction.Ltr
+        }
+    }
+    let target_direction = cfg.direction
+    let is_vertical = cfg.direction == .Ttb || cfg.direction == .Btt
+    let is_backward_target = cfg.direction == .Rtl || cfg.direction == .Btt
+    let ot_script_tag = bloodbuzz.unicode.iso15924_to_ot_script(iso_script)
+
+    // `ensure_native_direction` (matching HarfRust `shape.rs:699-755` & `direction.rs:143-148`)
+    let is_directionless =
+        iso_script == bloodbuzz.reader.tag('H', 'u', 'n', 'g') ||
+        iso_script == bloodbuzz.reader.tag('I', 't', 'a', 'l') ||
+        iso_script == bloodbuzz.reader.tag('R', 'u', 'n', 'r') ||
+        iso_script == bloodbuzz.reader.tag('T', 'f', 'n', 'g')
+    let native_rtl = bloodbuzz.unicode.script_is_rtl(iso_script)
+    if native_rtl && cfg.direction == .Ltr {
+        let found_num = false
+        let found_letter = false
+        let found_ri = false
+        for ci in 0..codepoints.len() {
+            let cp = codepoints[ci]
+            let gc = bloodbuzz.unicode.general_category(cp)
+            if gc == bloodbuzz.unicode.GC_DECIMAL_NUMBER {
+                found_num = true
+            } else if gc == bloodbuzz.unicode.GC_LOWERCASE_LETTER ||
+                      gc == bloodbuzz.unicode.GC_UPPERCASE_LETTER ||
+                      gc == bloodbuzz.unicode.GC_TITLECASE_LETTER ||
+                      gc == bloodbuzz.unicode.GC_MODIFIER_LETTER ||
+                      gc == bloodbuzz.unicode.GC_OTHER_LETTER {
+                found_letter = true
+                break
+            } else if cp >= 0x1F1E6 && cp <= 0x1F1FF {
+                found_ri = true
+            }
+        }
+        if (found_num || found_ri) && !found_letter {
+            native_rtl = false
+        }
+    }
+    let need_native_reverse = (!is_vertical && !is_directionless && ((cfg.direction == .Rtl) != native_rtl)) || (cfg.direction == .Btt)
+    if need_native_reverse {
+        cfg.direction = match cfg.direction {
+            .Ltr => bloodbuzz.options.Direction.Rtl,
+            .Rtl => bloodbuzz.options.Direction.Ltr,
+            .Ttb => bloodbuzz.options.Direction.Btt,
+            .Btt => bloodbuzz.options.Direction.Ttb,
+            .Invalid => bloodbuzz.options.Direction.Ltr,
+        }
+    }
+    let is_rtl = cfg.direction == .Rtl
+    let dir_code = dir_to_u8(cfg.direction)
+    let can_cache = (known_opts_hit || font_key.len() > 0) && !is_vertical && !cfg.has_not_found_vs_glyph
+    let cache_hit = can_cache && opts_hit &&
+        cache.iso_script == iso_script &&
+        cache.dir_code == dir_code
+    if can_cache && !cache_hit && cache.valid && opts_hit &&
+       (iso_script == bloodbuzz.reader.tag('Z', 'y', 'y', 'y') || iso_script == bloodbuzz.reader.tag('Z', 'i', 'n', 'h')) {
+        // Don't evict a warm script plan (e.g. Latn/Arab) over a punctuation/space-only Zyyy line!
+        can_cache = false
+    }
+
+    let has_vert = is_vertical && (
+        bloodbuzz.ot.table_has_any_feature(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), bloodbuzz.reader.tag('v', 'e', 'r', 't')) ||
+        bloodbuzz.ot.table_has_any_feature(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'P', 'O', 'S'), bloodbuzz.reader.tag('v', 'e', 'r', 't'))
+    )
+
+    let vc = if cache_hit {
+        let tmp = move cache.vc
+        cache.vc = bloodbuzz.var.VarCoords {}
+        move tmp
+    } else {
+        bloodbuzz.var.normalize_coords(font_data, cfg.face_index, cfg)
+    }
+    let vc_moved_out = cache_hit
+    let m = if cache_hit { cache.m } else { bloodbuzz.metrics.load_metrics(font_data, cfg.face_index, cfg, vc) }
+    let cmap_span: Option<bloodbuzz.sfnt.TableSpan> = if cache_hit {
+        cache.cmap_span
+    } else {
+        bloodbuzz.sfnt.find_table_span(font_data, cfg.face_index, bloodbuzz.reader.tag('c', 'm', 'a', 'p'))
+    }
+    let cmap_opt: Option<[u8]> = if cmap_span is .Some(sp) {
+        bloodbuzz.reader.slice_range(font_data, sp.offset, sp.length)
+    } else {
+        .None
+    }
+
+    let buf = move cache.scratch_buf
+    buf.infos.clear()
+    buf.pos.clear()
+    buf.next_lig_id = 1
+    buf.has_broken_syllable = false
+    buf.has_aat_deleted = false
+    buf.has_gpos_attachment = false
+    buf.random_state = 1
+    buf.cluster_level = cfg.cluster_level
+    buf.produce_flags = cfg.show_flags
+    buf.produce_unsafe_to_concat = cfg.unsafe_to_concat
+    buf.produce_safe_to_insert_tatweel = cfg.safe_to_insert_tatweel
+    let space_gid_opt: Option<u32> = .None
+
+    let is_hangul = (iso_script == bloodbuzz.reader.tag('H', 'a', 'n', 'g'))
+    let is_hebrew = (iso_script == bloodbuzz.reader.tag('H', 'e', 'b', 'r'))
+    let is_thai = (iso_script == bloodbuzz.reader.tag('T', 'h', 'a', 'i'))
+    let is_lao = (iso_script == bloodbuzz.reader.tag('L', 'a', 'o', 'o'))
+    let is_mong = (iso_script == bloodbuzz.reader.tag('M', 'o', 'n', 'g'))
+    let is_khmer = (iso_script == bloodbuzz.reader.tag('K', 'h', 'm', 'r'))
+    let is_zawgyi = (iso_script == bloodbuzz.reader.tag('Q', 'a', 'a', 'g'))
+    let gsub_chosen_tag = if cache_hit {
+        cache.gsub_chosen_tag
+    } else {
+        bloodbuzz.ot.choose_table_script_tag(
+            font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), iso_script
+        )
+    }
+    let is_dflt_or_latn = if gsub_chosen_tag is .Some(t) {
+        t == bloodbuzz.reader.tag('D', 'F', 'L', 'T') || t == bloodbuzz.reader.tag('l', 'a', 't', 'n')
+    } else {
+        false
+    }
+    let is_indic3 = if gsub_chosen_tag is .Some(t) { (t & 0xFF) == 0x33u32 } else { false }
+    let use_indic_shaper = bloodbuzz.indic.is_indic_script(iso_script) && !is_dflt_or_latn && !is_indic3
+    let use_myanmar_shaper = (iso_script == bloodbuzz.reader.tag('M', 'y', 'm', 'r')) && !is_dflt_or_latn &&
+        !(if gsub_chosen_tag is .Some(t) { t == bloodbuzz.reader.tag('m', 'y', 'm', 'r') } else { false })
+    let use_arabic_shaper = (iso_script == bloodbuzz.reader.tag('A', 'r', 'a', 'b') || iso_script == bloodbuzz.reader.tag('S', 'y', 'r', 'c')) &&
+        !is_vertical &&
+        (iso_script == bloodbuzz.reader.tag('A', 'r', 'a', 'b') ||
+         !(if gsub_chosen_tag is .Some(t) { t == bloodbuzz.reader.tag('D', 'F', 'L', 'T') } else { false }))
+    let use_universal_shaper = (bloodbuzz.indic.is_indic_script(iso_script) && is_indic3) ||
+        (bloodbuzz.use_shaper.is_use_script(iso_script) && !is_dflt_or_latn)
+
+    // AAT `morx`/`mort` detection & `DUMBER_SHAPER` override (matching HarfRust `planner.rs:34-53`)
+    let apply_morx = if cache_hit { cache.apply_morx } else { bloodbuzz.aat_morx.should_apply_morx(font_data, cfg.face_index, is_vertical) }
+    let is_complex_shaper = is_hangul || is_hebrew || is_thai || is_lao || is_khmer || is_zawgyi ||
+        use_indic_shaper || use_myanmar_shaper || use_arabic_shaper || use_universal_shaper
+    let orig_zwm_mode: u8 = if is_hangul || use_indic_shaper || is_khmer || is_zawgyi {
+        bloodbuzz.gpos.ZWM_NONE
+    } else if use_myanmar_shaper || use_universal_shaper {
+        bloodbuzz.gpos.ZWM_BY_GDEF_EARLY
+    } else {
+        bloodbuzz.gpos.ZWM_BY_GDEF_LATE
+    }
+    let script_zero_marks = orig_zwm_mode != bloodbuzz.gpos.ZWM_NONE
+    let script_fallback_position = script_allows_fallback_kern(iso_script) &&
+        iso_script != bloodbuzz.reader.tag('T', 'i', 'b', 't') &&
+        iso_script != bloodbuzz.reader.tag('M', 'y', 'm', 'r')
+    let use_dumber_shaper = apply_morx && is_complex_shaper
+    if use_dumber_shaper {
+        is_hangul = false
+        is_hebrew = false
+        is_thai = false
+        is_lao = false
+        is_khmer = false
+        is_zawgyi = false
+        use_indic_shaper = false
+        use_myanmar_shaper = false
+        use_arabic_shaper = false
+        use_universal_shaper = false
+    }
+    let has_hebrew_gpos_mark = if is_hebrew {
+        bloodbuzz.ot.has_exact_script_feature(
+            font_data, cfg.face_index,
+            bloodbuzz.reader.tag('G', 'P', 'O', 'S'),
+            bloodbuzz.reader.tag('h', 'e', 'b', 'r'),
+            cfg,
+            bloodbuzz.reader.tag('m', 'a', 'r', 'k'),
+        )
+    } else {
+        false
+    }
+
+    // 1. Nominal glyph mapping (cmap + UVS + Bidi mirroring + hyphen/space fallbacks)
+    let all_ascii_input = !codepoints.is_empty()
+    for ci_a in 0..codepoints.len() {
+        if codepoints[ci_a] >= 0x80 {
+            all_ascii_input = false
+            break
+        }
+    }
+    let sel_opt_cached: Option<bloodbuzz.cmap.CmapSelection> = if cache_hit {
+        cache.cmap_sel
+    } else if cmap_opt is .Some(cmap) {
+        bloodbuzz.cmap.select_cmap_with_font(font_data, cfg.face_index, cmap)
+    } else {
+        .None
+    }
+    if cmap_opt is .Some(cmap) {
+        if sel_opt_cached is .Some(sel) {
+            space_gid_opt = if cache_hit { cache.space_gid_opt } else { bloodbuzz.cmap.map_nominal(cmap, sel, 0x20) }
+
+            // Fast zero-alloc path for plain ASCII (LTR) or plain Arabic+ASCII (RTL):
+            // skips norm_in + norm_items + normalize_codepoints + form_clusters!
+            let fast_mapped = false
+            let can_fast_ascii = all_ascii_input &&
+                !is_backward_target && !is_vertical && !need_native_reverse &&
+                !is_hangul && !is_zawgyi && !use_indic_shaper && !use_universal_shaper &&
+                !is_khmer && !use_myanmar_shaper && !use_arabic_shaper && !is_hebrew
+            if can_fast_ascii {
+                let n_cp = codepoints.len()
+                let use_tbl = cache_hit && cache.ascii_cmap.len() == 128
+                let nf_g = if cfg.has_not_found_glyph { cfg.not_found_glyph } else { 0 }
+                for ci in 0..n_cp {
+                    let cp = codepoints[ci]
+                    let g: u32 = if use_tbl {
+                        let cg = cache.ascii_cmap[cp.to_u64()]
+                        if cg != 0 { cg } else { nf_g }
+                    } else {
+                        bloodbuzz.cmap.map_nominal(cmap, sel, cp) ?? nf_g
+                    }
+                    buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                        glyph_id: g,
+                        cluster: ci.to_u32(),
+                        mask: 0,
+                        codepoint: cp,
+                        is_default_ignorable: false,
+                    })
+                }
+                fast_mapped = true
+            } else if use_arabic_shaper && cache_hit && !need_native_reverse && !is_vertical && !cfg.utf8_clusters && !codepoints.is_empty() && cache.ascii_cmap.len() == 128 && cache.arab_cmap.len() == 256 {
+                // Check if every char in the Arabic line is a plain (non-mark, non-DI, non-mirrored, mapped) Arabic/ASCII char
+                let all_plain_arab = true
+                for ci_a in 0..codepoints.len() {
+                    let cp = codepoints[ci_a]
+                    if cp >= 0x0600 && cp <= 0x06FF {
+                        if (cache.arab_cmap[(cp - 0x0600).to_u64()] & 0x8000_0000u32) == 0 {
+                            all_plain_arab = false
+                            break
+                        }
+                    } else if cp < 0x80 {
+                        // Exclude ASCII bidi-mirrorable punctuation: ( ) < > [ ] { }
+                        if cp == 0x28 || cp == 0x29 || cp == 0x3C || cp == 0x3E || cp == 0x5B || cp == 0x5D || cp == 0x7B || cp == 0x7D || cache.ascii_cmap[cp.to_u64()] == 0 {
+                            all_plain_arab = false
+                            break
+                        }
+                    } else {
+                        all_plain_arab = false
+                        break
+                    }
+                }
+                if all_plain_arab {
+                    let n_cp = codepoints.len()
+                    for ci in 0..n_cp {
+                        let cp = codepoints[ci]
+                        let g: u32 = if cp < 0x80 {
+                            cache.ascii_cmap[cp.to_u64()]
+                        } else {
+                            cache.arab_cmap[(cp - 0x0600).to_u64()] & 0x00FF_FFFFu32
+                        }
+                        buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                            glyph_id: g,
+                            cluster: ci.to_u32(),
+                            mask: 0,
+                            codepoint: cp,
+                            is_default_ignorable: false,
+                        })
+                    }
+                    fast_mapped = true
+                }
+            }
+            if !fast_mapped {
+            // Dotted circle insertion at beginning of text (--bot) when no pre-context and first char is a combining mark
+            if !is_hangul && cfg.bot && !cfg.has_pre_context && !codepoints.is_empty() && bloodbuzz.unicode.is_mark(codepoints[0]) {
+                if bloodbuzz.cmap.map_nominal(cmap, sel, 0x25CC) is .Some(dc_gid) {
+                    buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                        glyph_id: dc_gid,
+                        cluster: 0,
+                        mask: 0,
+                        codepoint: 0x25CC,
+                        is_default_ignorable: false,
+                    })
+                }
+            }
+
+            let norm_in: Vec<bloodbuzz.normalize.NormItem> = Vec.with_capacity(codepoints.len())
+            let byte_off: u32 = 0
+            for ci in 0..codepoints.len() {
+                let raw_cp = codepoints[ci]
+                let cl = if cfg.utf8_clusters { byte_off } else { ci.to_u32() }
+                byte_off += utf8_len(raw_cp)
+                norm_in.push(bloodbuzz.normalize.NormItem { cp: raw_cp, cluster: cl })
+            }
+            // Match HarfRust `shape.rs`: form grapheme continuations + ensure_native_direction BEFORE normalization!
+            if need_native_reverse && norm_in.len() > 1 {
+                let n0 = norm_in.len()
+                let is_c: Vec<bool> = Vec.with_capacity(n0)
+                for k in 0..n0 { is_c.push(false) }
+                let idx0: u64 = 0
+                while idx0 < n0 {
+                    let cp0 = norm_in[idx0].cp
+                    if cp0 >= 0x80 {
+                        let gc0 = bloodbuzz.unicode.general_category(cp0)
+                        if gc0 == bloodbuzz.unicode.GC_SPACING_MARK ||
+                           gc0 == bloodbuzz.unicode.GC_ENCLOSING_MARK ||
+                           gc0 == bloodbuzz.unicode.GC_NON_SPACING_MARK ||
+                           (gc0 == bloodbuzz.unicode.GC_MODIFIER_SYMBOL && cp0 >= 0x1F3FB && cp0 <= 0x1F3FF) ||
+                           (cp0 >= 0xFF9E && cp0 <= 0xFF9F) || (cp0 >= 0xE0020 && cp0 <= 0xE007F) {
+                            is_c[idx0] = true
+                        } else if idx0 > 0 && cp0 >= 0x1F1E6 && cp0 <= 0x1F1FF {
+                            let pcp = norm_in[idx0 - 1].cp
+                            if pcp >= 0x1F1E6 && pcp <= 0x1F1FF && !is_c[idx0 - 1] { is_c[idx0] = true }
+                        } else if cp0 == 0x200D {
+                            is_c[idx0] = true
+                            if idx0 + 1 < n0 && bloodbuzz.unicode.is_emoji_extended_pictographic(norm_in[idx0 + 1].cp) {
+                                is_c[idx0 + 1] = true
+                                idx0 += 1
+                            }
+                        }
+                    }
+                    idx0 += 1
+                }
+                if cfg.cluster_level == 0 || cfg.cluster_level == 3 {
+                    let bcl0 = norm_in[0].cluster
+                    for k in 1..n0 {
+                        if is_c[k] { norm_in[k].cluster = bcl0 } else { bcl0 = norm_in[k].cluster }
+                    }
+                }
+                // Reverse grapheme groups in norm_in
+                let st: u64 = 0
+                let k: u64 = 1
+                while k <= n0 {
+                    if k == n0 || !is_c[k] {
+                        let a = st
+                        let b = k - 1
+                        while a < b {
+                            let tmp = norm_in[a]
+                            norm_in[a] = norm_in[b]
+                            norm_in[b] = tmp
+                            a += 1
+                            b -= 1
+                        }
+                        st = k
+                    }
+                    k += 1
+                }
+                let a: u64 = 0
+                let b = n0 - 1
+                while a < b {
+                    let tmp = norm_in[a]
+                    norm_in[a] = norm_in[b]
+                    norm_in[b] = tmp
+                    a += 1
+                    b -= 1
+                }
+            }
+            let is_arab = use_arabic_shaper
+            let hangul_items: Vec<bloodbuzz.hangul.HangulItem> = []
+            let norm_items: Vec<bloodbuzz.normalize.NormItem> = []
+            if is_zawgyi {
+                norm_items = move norm_in
+            } else if is_hangul {
+                hangul_items = bloodbuzz.hangul.preprocess_hangul(
+                    font_data, cfg.face_index, m, cmap, sel, vc, cfg.cluster_level, norm_in.view_of()
+                )
+                for hi in 0..hangul_items.len() {
+                    norm_items.push(bloodbuzz.normalize.NormItem { cp: hangul_items[hi].cp, cluster: hangul_items[hi].cluster })
+                }
+            } else if is_thai || is_lao {
+                let has_thai_gsub = is_thai && bloodbuzz.ot.has_exact_script(
+                    font_data, cfg.face_index,
+                    bloodbuzz.reader.tag('G', 'S', 'U', 'B'),
+                    bloodbuzz.reader.tag('t', 'h', 'a', 'i'),
+                )
+                let pre = bloodbuzz.thai.preprocess_thai_lao(cmap, sel, is_thai, has_thai_gsub, cfg.cluster_level, norm_in.view_of())
+                norm_items = bloodbuzz.normalize.normalize_codepoints(cmap, sel, pre.view_of(), bloodbuzz.normalize.NORM_DEFAULT, false)
+            } else if use_indic_shaper || use_universal_shaper {
+                // Match HarfRust `shape.rs`: form full Unicode grapheme clusters BEFORE `preprocess_vowel_constraints`
+                if norm_in.len() > 1 {
+                    let n1 = norm_in.len()
+                    let is_c1: Vec<bool> = Vec.with_capacity(n1)
+                    for k in 0..n1 { is_c1.push(false) }
+                    let idx1: u64 = 0
+                    while idx1 < n1 {
+                        let cp1 = norm_in[idx1].cp
+                        if cp1 >= 0x80 {
+                            let gc1 = bloodbuzz.unicode.general_category(cp1)
+                            if gc1 == bloodbuzz.unicode.GC_SPACING_MARK ||
+                               gc1 == bloodbuzz.unicode.GC_ENCLOSING_MARK ||
+                               gc1 == bloodbuzz.unicode.GC_NON_SPACING_MARK ||
+                               (gc1 == bloodbuzz.unicode.GC_MODIFIER_SYMBOL && cp1 >= 0x1F3FB && cp1 <= 0x1F3FF) ||
+                               (cp1 >= 0xFF9E && cp1 <= 0xFF9F) || (cp1 >= 0xE0020 && cp1 <= 0xE007F) {
+                                is_c1[idx1] = true
+                            } else if idx1 > 0 && cp1 >= 0x1F1E6 && cp1 <= 0x1F1FF {
+                                let pcp = norm_in[idx1 - 1].cp
+                                if pcp >= 0x1F1E6 && pcp <= 0x1F1FF && !is_c1[idx1 - 1] { is_c1[idx1] = true }
+                            } else if cp1 == 0x200D {
+                                is_c1[idx1] = true
+                                if idx1 + 1 < n1 && bloodbuzz.unicode.is_emoji_extended_pictographic(norm_in[idx1 + 1].cp) {
+                                    is_c1[idx1 + 1] = true
+                                    idx1 += 1
+                                }
+                            }
+                        }
+                        idx1 += 1
+                    }
+                    if cfg.cluster_level == 0 || cfg.cluster_level == 3 {
+                        let bcl = norm_in[0].cluster
+                        for ki in 1..n1 {
+                            if is_c1[ki] {
+                                norm_in[ki].cluster = bcl
+                            } else {
+                                bcl = norm_in[ki].cluster
+                            }
+                        }
+                    } else {
+                        let st1: u64 = 0
+                        let k1: u64 = 1
+                        let fl_ub = bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_BREAK | bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_CONCAT
+                        while k1 <= n1 {
+                            if k1 == n1 || !is_c1[k1] {
+                                if k1 - st1 >= 2 {
+                                    let min_cl = norm_in[st1].cluster
+                                    for j1 in (st1 + 1)..k1 {
+                                        if norm_in[j1].cluster < min_cl { min_cl = norm_in[j1].cluster }
+                                    }
+                                    for j1 in st1..k1 {
+                                        if norm_in[j1].cluster != min_cl {
+                                            norm_in[j1].flags = norm_in[j1].flags | fl_ub
+                                        }
+                                    }
+                                }
+                                st1 = k1
+                            }
+                            k1 += 1
+                        }
+                    }
+                }
+                let nk = if use_indic_shaper { bloodbuzz.normalize.NORM_INDIC } else { bloodbuzz.normalize.NORM_USE }
+                if bloodbuzz.vowel_constraints.may_have_vowel_constraint(iso_script, cfg, norm_in.view_of()) {
+                    let pre = bloodbuzz.vowel_constraints.preprocess_vowel_constraints(iso_script, cfg, norm_in.view_of())
+                    norm_items = bloodbuzz.normalize.normalize_codepoints(cmap, sel, pre.view_of(), nk, false)
+                } else {
+                    norm_items = bloodbuzz.normalize.normalize_codepoints(cmap, sel, norm_in.view_of(), nk, false)
+                }
+            } else if is_khmer {
+                norm_items = bloodbuzz.normalize.normalize_codepoints(cmap, sel, norm_in.view_of(), bloodbuzz.normalize.NORM_KHMER, false)
+            } else if use_myanmar_shaper {
+                norm_items = bloodbuzz.normalize.normalize_codepoints(cmap, sel, norm_in.view_of(), bloodbuzz.normalize.NORM_MYANMAR, false)
+            } else {
+                let nkind = if is_arab {
+                    bloodbuzz.normalize.NORM_ARABIC
+                } else if is_hebrew {
+                    bloodbuzz.normalize.NORM_HEBREW
+                } else {
+                    bloodbuzz.normalize.NORM_DEFAULT
+                }
+                norm_items = bloodbuzz.normalize.normalize_codepoints(
+                    cmap, sel, norm_in.view_of(), nkind, has_hebrew_gpos_mark
+                )
+            }
+
+            let i: u64 = 0
+            while i < norm_items.len() {
+                let raw_cp = norm_items[i].cp
+                let cluster = norm_items[i].cluster
+                let item_flags = norm_items[i].flags
+
+                // `rotate_chars` (matching HarfRust `shape.rs:664-688`):
+                // 1) Bidi mirroring if target_direction is backward (RTL or BTT)
+                let cp = if is_backward_target {
+                    if bloodbuzz.unicode.mirroring(raw_cp) is .Some(mir) {
+                        if bloodbuzz.cmap.map_nominal(cmap, sel, mir).is_some() { mir } else { raw_cp }
+                    } else {
+                        raw_cp
+                    }
+                } else {
+                    raw_cp
+                }
+                // 2) Vertical presentation form fallback if target_direction is vertical and font lacks `vert`
+                if is_vertical && !has_vert {
+                    if bloodbuzz.unicode.vertical(cp) is .Some(vc_cp) {
+                        if bloodbuzz.cmap.map_nominal(cmap, sel, vc_cp).is_some() {
+                            cp = vc_cp
+                        }
+                    }
+                }
+
+                let is_di = bloodbuzz.unicode.is_default_ignorable(raw_cp)
+                let is_hid = is_di && (
+                    raw_cp == 0x034F ||
+                    (raw_cp >= 0x180B && raw_cp <= 0x180D) ||
+                    raw_cp == 0x180F ||
+                    (raw_cp >= 0xE0020 && raw_cp <= 0xE007F)
+                )
+                // HarfBuzz normalize.rs: unhide CGJ (0x034F) if it did not prevent any reordering
+                if raw_cp == 0x034F && i > 0 && i + 1 < norm_items.len() {
+                    let last_ccc = norm_items[i - 1].mcc
+                    let next_ccc = norm_items[i + 1].mcc
+                    if next_ccc == 0 || last_ccc <= next_ccc {
+                        is_hid = false
+                    }
+                }
+
+                // Handle Unicode Variation Selector following a base codepoint
+                if i + 1 < norm_items.len() && bloodbuzz.unicode.is_variation_selector(norm_items[i + 1].cp) {
+                    let vs = norm_items[i + 1].cp
+                    if bloodbuzz.cmap.map_variant(cmap, sel, cp, vs) is .Some(vm) {
+                        let gid = match vm {
+                            .Variant(v) => v,
+                            .UseDefault => map_with_fallbacks(cmap, sel, cp) ?? 0,
+                        }
+                        buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                            glyph_id: gid,
+                            cluster: cluster,
+                            mask: 0,
+                            codepoint: raw_cp,
+                            flags: item_flags,
+                            is_default_ignorable: false,
+                        })
+                        i += 2
+                        continue
+                    } else if cfg.has_not_found_vs_glyph {
+                        // Emit base glyph AND unmatched VS glyph with is_default_ignorable = false & is_unmatched_vs = true
+                        let base_gid = map_with_fallbacks(cmap, sel, cp) ?? (if cfg.has_not_found_glyph { cfg.not_found_glyph } else { 0 })
+                        buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                            glyph_id: base_gid,
+                            cluster: cluster,
+                            mask: 0,
+                            codepoint: raw_cp,
+                            is_default_ignorable: is_di,
+                            is_hidden: is_hid,
+                        })
+                        let vs_gid = map_with_fallbacks(cmap, sel, vs) ?? (if cfg.has_not_found_glyph { cfg.not_found_glyph } else { 0 })
+                        buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                            glyph_id: vs_gid,
+                            cluster: norm_items[i + 1].cluster,
+                            mask: 0,
+                            codepoint: vs,
+                            is_default_ignorable: false,
+                            is_unmatched_vs: true,
+                        })
+                        i += 2
+                        continue
+                    }
+                }
+
+                let mapped: Option<u32> = if cache_hit && cp < 0x80 && cache.ascii_cmap.len() == 128 {
+                    let g = cache.ascii_cmap[cp.to_u64()]
+                    if g != 0 { .Some(g) } else { map_with_fallbacks(cmap, sel, cp) }
+                } else if cache_hit && cp >= 0x0600 && cp < 0x0700 && cache.arab_cmap.len() == 256 {
+                    let g = cache.arab_cmap[(cp - 0x0600).to_u64()] & 0x00FF_FFFFu32
+                    if g != 0 { .Some(g) } else { map_with_fallbacks(cmap, sel, cp) }
+                } else if cache_hit && cp == 0x200C {
+                    cache.zwnj_gid_opt
+                } else if cache_hit && cp >= 0x0900 && cp < 0x0980 && cache.deva_cmap.len() == 128 {
+                    let g = cache.deva_cmap[(cp - 0x0900).to_u64()]
+                    if g != 0 { .Some(g) } else { map_with_fallbacks(cmap, sel, cp) }
+                } else {
+                    map_with_fallbacks(cmap, sel, cp)
+                }
+                if mapped is .Some(gid) {
+                    buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                        glyph_id: gid,
+                        cluster: cluster,
+                        mask: 0,
+                        codepoint: raw_cp,
+                        flags: item_flags,
+                        is_default_ignorable: is_di,
+                        is_hidden: is_hid,
+                    })
+                } else {
+                    let st = space_fallback_type(raw_cp)
+                    if st != 0 && space_gid_opt is .Some(sgid) {
+                        buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                            glyph_id: sgid,
+                            cluster: cluster,
+                            mask: 0,
+                            space_type: st,
+                            codepoint: raw_cp,
+                            flags: item_flags,
+                            is_default_ignorable: false,
+                        })
+                    } else if is_di && !cfg.preserve_default_ignorables {
+                        let gid = space_gid_opt ?? 0
+                        buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                            glyph_id: gid,
+                            cluster: cluster,
+                            mask: 0,
+                            codepoint: raw_cp,
+                            flags: item_flags,
+                            is_default_ignorable: true,
+                            is_hidden: is_hid,
+                        })
+                    } else {
+                        let gid = if cfg.has_not_found_glyph { cfg.not_found_glyph } else { 0 }
+                        buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                            glyph_id: gid,
+                            cluster: cluster,
+                            mask: 0,
+                            codepoint: raw_cp,
+                            flags: item_flags,
+                            is_default_ignorable: is_di,
+                            is_hidden: is_hid,
+                        })
+                    }
+                }
+                i += 1
+            }
+
+            if is_hangul && hangul_items.len() == buf.infos.len() {
+                for hi in 0..hangul_items.len() {
+                    buf.infos[hi].joining_action = hangul_items[hi].jamo_feat
+                    buf.infos[hi].flags = buf.infos[hi].flags | hangul_items[hi].flags
+                }
+            }
+            }
+        }
+    }
+    if buf.infos.is_empty() && !codepoints.is_empty() {
+        let nf = if cfg.has_not_found_glyph { cfg.not_found_glyph } else { 0 }
+        let byte_off: u32 = 0
+        for ci in 0..codepoints.len() {
+            let raw_cp = codepoints[ci]
+            let cl = if cfg.utf8_clusters { byte_off } else { ci.to_u32() }
+            byte_off += utf8_len(raw_cp)
+            let is_di = bloodbuzz.unicode.is_default_ignorable(raw_cp)
+            buf.infos.push(bloodbuzz.buffer.GlyphInfo {
+                glyph_id: nf,
+                cluster: cl,
+                mask: 0,
+                codepoint: raw_cp,
+                is_default_ignorable: is_di,
+            })
+        }
+    }
+
+    // 2. Unicode Grapheme & Emoji/ZWJ continuation flags + cluster formation (matching HarfRust `set_unicode_props` + `form_clusters`)
+    if buf.infos.len() > 1 && !all_ascii_input {
+        // Also skip if all codepoints in buf are plain non-mark Arabic/ASCII
+        let needs_form_clusters = true
+        if use_arabic_shaper && cache_hit && cache.arab_cmap.len() == 256 {
+            needs_form_clusters = false
+            for k in 0..buf.infos.len() {
+                let cp_k = buf.infos[k].codepoint
+                if cp_k >= 0x80 {
+                    if cp_k >= 0x0600 && cp_k <= 0x06FF {
+                        if (cache.arab_cmap[(cp_k - 0x0600).to_u64()] & 0x8000_0000u32) == 0 {
+                            needs_form_clusters = true
+                            break
+                        }
+                    } else {
+                        needs_form_clusters = true
+                        break
+                    }
+                }
+            }
+        }
+        if needs_form_clusters {
+        let idx: u64 = 0
+        while idx < buf.infos.len() {
+            let cp = buf.infos[idx].codepoint
+            if cp < 0x80 {
+                idx += 1
+                continue
+            }
+            let gc = bloodbuzz.unicode.general_category(cp)
+            if gc == bloodbuzz.unicode.GC_SPACING_MARK ||
+               gc == bloodbuzz.unicode.GC_ENCLOSING_MARK ||
+               gc == bloodbuzz.unicode.GC_NON_SPACING_MARK {
+                buf.infos[idx].is_continuation = true
+            } else if gc == bloodbuzz.unicode.GC_MODIFIER_SYMBOL && cp >= 0x1F3FB && cp <= 0x1F3FF {
+                buf.infos[idx].is_continuation = true
+            } else if idx > 0 && cp >= 0x1F1E6 && cp <= 0x1F1FF {
+                let prev_cp = buf.infos[idx - 1].codepoint
+                if prev_cp >= 0x1F1E6 && prev_cp <= 0x1F1FF && !buf.infos[idx - 1].is_continuation {
+                    buf.infos[idx].is_continuation = true
+                }
+            } else if cp == 0x200D {
+                // ZWJ + optional Extended_Pictographic continuation
+                buf.infos[idx].is_continuation = true
+                if idx + 1 < buf.infos.len() {
+                    let next_cp = buf.infos[idx + 1].codepoint
+                    if bloodbuzz.unicode.is_emoji_extended_pictographic(next_cp) {
+                        buf.infos[idx + 1].is_continuation = true
+                        idx += 1
+                    }
+                }
+            } else if (cp >= 0xFF9E && cp <= 0xFF9F) || (cp >= 0xE0020 && cp <= 0xE007F) {
+                buf.infos[idx].is_continuation = true
+            }
+            idx += 1
+        }
+
+        if cfg.cluster_level == 0 || cfg.cluster_level == 3 {
+            let base_cluster = buf.infos[0].cluster
+            for k in 1..buf.infos.len() {
+                if buf.infos[k].is_continuation {
+                    buf.infos[k].cluster = base_cluster
+                } else {
+                    base_cluster = buf.infos[k].cluster
+                }
+            }
+        } else {
+            // !is_graphemes(): HarfRust `merge_grapheme_clusters` marks unsafe_to_break on each grapheme run!
+            let st: u64 = 0
+            let k: u64 = 1
+            while k <= buf.infos.len() {
+                if k == buf.infos.len() || !buf.infos[k].is_continuation {
+                    if k - st >= 2 {
+                        bloodbuzz.buffer.unsafe_to_break(mut buf, st, k)
+                    }
+                    st = k
+                }
+                k += 1
+            }
+        }
+        }
+    }
+
+    // 2b. Automatic fractions (`setup_masks_fraction`, matching HarfRust `shape.rs:462-536`)
+    let has_frac_slash = false
+    for fi_chk in 0..buf.infos.len() {
+        if buf.infos[fi_chk].codepoint == 0x2044 {
+            has_frac_slash = true
+            break
+        }
+    }
+    if has_frac_slash {
+        let frac_tag = bloodbuzz.reader.tag('f', 'r', 'a', 'c')
+        let numr_tag = bloodbuzz.reader.tag('n', 'u', 'm', 'r')
+        let dnom_tag = bloodbuzz.reader.tag('d', 'n', 'o', 'm')
+        let has_frac_feat = bloodbuzz.ot.has_table_feature_for_iso(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), iso_script, cfg, frac_tag)
+        let has_numr_feat = bloodbuzz.ot.has_table_feature_for_iso(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), iso_script, cfg, numr_tag)
+        let has_dnom_feat = bloodbuzz.ot.has_table_feature_for_iso(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'), iso_script, cfg, dnom_tag)
+        let user_g_frac = false
+        let user_g_numr = false
+        let user_g_dnom = false
+        for u in 0..cfg.features.len() {
+            let uf = cfg.features[u]
+            if uf.start == 0 && uf.end == std.u32.MAX {
+                if uf.tag == frac_tag { user_g_frac = true }
+                if uf.tag == numr_tag { user_g_numr = true }
+                if uf.tag == dnom_tag { user_g_dnom = true }
+            }
+        }
+        let frac_m: u32 = if has_frac_feat && !user_g_frac { bloodbuzz.buffer.AUTO_MASK_FRAC } else { 0 }
+        let numr_m: u32 = if has_numr_feat && !user_g_numr { bloodbuzz.buffer.AUTO_MASK_NUMR } else { 0 }
+        let dnom_m: u32 = if has_dnom_feat && !user_g_dnom { bloodbuzz.buffer.AUTO_MASK_DNOM } else { 0 }
+        let can_auto_frac = (has_frac_feat || (has_numr_feat && has_dnom_feat)) && ((frac_m | numr_m | dnom_m) != 0)
+        if can_auto_frac {
+            let pre_mask = if cfg.direction != .Rtl && cfg.direction != .Btt { numr_m | frac_m } else { frac_m | dnom_m }
+            let post_mask = if cfg.direction != .Rtl && cfg.direction != .Btt { frac_m | dnom_m } else { numr_m | frac_m }
+            let n_f = buf.infos.len()
+            let fi: u64 = 0
+            while fi < n_f {
+                if buf.infos[fi].codepoint == 0x2044 {
+                    let st = fi
+                    while st > 0 && (fi - st) < 126 && bloodbuzz.unicode.general_category(buf.infos[st - 1].codepoint) == bloodbuzz.unicode.GC_DECIMAL_NUMBER {
+                        st -= 1
+                    }
+                    let en = fi + 1
+                    while en < n_f && (en - (fi + 1)) < 126 && bloodbuzz.unicode.general_category(buf.infos[en].codepoint) == bloodbuzz.unicode.GC_DECIMAL_NUMBER {
+                        en += 1
+                    }
+                    // Include the boundary after the run in input order (HarfRust `shape.rs:508-518`)
+                    if cfg.direction == target_direction {
+                        let uc_end = if en + 1 < n_f { en + 1 } else { n_f }
+                        bloodbuzz.buffer.unsafe_to_concat(mut buf, st, uc_end)
+                    } else {
+                        let uc_st = if st > 0 { st - 1 } else { 0 }
+                        bloodbuzz.buffer.unsafe_to_concat(mut buf, uc_st, en)
+                    }
+                    if st == fi || en == fi + 1 {
+                        fi += 1
+                        continue
+                    }
+                    bloodbuzz.buffer.unsafe_to_break(mut buf, st, en)
+                    for k in st..fi { buf.infos[k].mask = buf.infos[k].mask | pre_mask }
+                    buf.infos[fi].mask = buf.infos[fi].mask | frac_m
+                    for k in (fi + 1)..en { buf.infos[k].mask = buf.infos[k].mask | post_mask }
+                    fi = en
+                } else {
+                    fi += 1
+                }
+            }
+        }
+    }
+
+    // Decide positioning plan up front (matching HarfRust `planner.rs:230-278`)
+    let gsub_span_cur: Option<bloodbuzz.sfnt.TableSpan> = if cache_hit {
+        cache.gsub_span
+    } else {
+        bloodbuzz.sfnt.find_table_span(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'S', 'U', 'B'))
+    }
+    let gpos_span_cur: Option<bloodbuzz.sfnt.TableSpan> = if cache_hit {
+        cache.gpos_span
+    } else {
+        bloodbuzz.sfnt.find_table_span(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'P', 'O', 'S'))
+    }
+    let has_gsub_table = gsub_span_cur.is_some()
+    let has_gpos_table = gpos_span_cur.is_some()
+    let has_kerx_table = if cache_hit { cache.has_kerx_table } else { bloodbuzz.aat_kerx.has_valid_kerx(font_data, cfg.face_index) }
+    let disable_gpos = if cache_hit { cache.disable_gpos } else { is_hebrew && !bloodbuzz.ot.has_exact_script(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'P', 'O', 'S'), bloodbuzz.reader.tag('h', 'e', 'b', 'r')) }
+    let has_gsub = !apply_morx && has_gsub_table
+    let has_gpos = !disable_gpos && has_gpos_table
+    let apply_gpos_flag = has_gpos
+    let apply_kerx_flag = false
+    if has_kerx_table && !(has_gsub && has_gpos) {
+        apply_kerx_flag = true
+        apply_gpos_flag = false
+    }
+    let kern_feat_tag = if is_vertical {
+        bloodbuzz.reader.tag('v', 'k', 'r', 'n')
+    } else {
+        bloodbuzz.reader.tag('k', 'e', 'r', 'n')
+    }
+    let kern_user_disabled = false
+    for u in 0..cfg.features.len() {
+        let uf = cfg.features[u]
+        if uf.tag == kern_feat_tag && uf.start == 0 && uf.end == std.u32.MAX {
+            kern_user_disabled = (uf.value == 0)
+        }
+    }
+    let has_gpos_kern = if cache_hit {
+        cache.has_gpos_kern
+    } else {
+        has_gpos_table && !kern_user_disabled && bloodbuzz.ot.has_table_feature_for_iso(
+            font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'P', 'O', 'S'), iso_script, cfg, kern_feat_tag
+        )
+    }
+    let needs_kerning = !has_gpos_kern || !apply_gpos_flag
+    if needs_kerning && has_kerx_table {
+        apply_kerx_flag = true
+    }
+    let kern_info = if cache_hit { cache.kern_info } else { bloodbuzz.kern.inspect_kern(font_data, cfg.face_index) }
+    let apply_kern_flag = needs_kerning && !apply_kerx_flag && kern_info.has_kern && script_fallback_position
+
+    // Populate ShapePlanCache on miss so subsequent lines reuse precomputed SetDigests & plans!
+    let cache_rebuilt = false
+    if can_cache && !cache_hit {
+        cache_rebuilt = true
+        let gdef_sp = bloodbuzz.sfnt.find_table_span(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+        let hmtx_sp = bloodbuzz.sfnt.find_table_span(font_data, cfg.face_index, bloodbuzz.reader.tag('h', 'm', 't', 'x'))
+        let hvar_sp: Option<bloodbuzz.sfnt.TableSpan> = if vc.active {
+            bloodbuzz.sfnt.find_table_span(font_data, cfg.face_index, bloodbuzz.reader.tag('H', 'V', 'A', 'R'))
+        } else {
+            .None
+        }
+        let empty_gc: Vec<u8> = []
+        let gdef_c: [u8] = if gdef_sp is .Some(sp) {
+            bloodbuzz.reader.slice_range(font_data, sp.offset, sp.length) ?? empty_gc.view_of()
+        } else {
+            empty_gc.view_of()
+        }
+        let gdef_info_c = if gdef_sp.is_some() { bloodbuzz.ot.parse_gdef(gdef_c) } else { bloodbuzz.ot.GdefInfo {} }
+        let use_cached_gsub_kind = !apply_morx && !is_hangul && !use_indic_shaper && !use_universal_shaper && !is_khmer && !use_myanmar_shaper
+        let gsub_p = if use_cached_gsub_kind {
+            bloodbuzz.ot.build_gsub_plan(font_data, cfg.face_index, cfg, vc, ot_script_tag, use_arabic_shaper, m.num_glyphs)
+        } else {
+            bloodbuzz.ot.GsubPlanCache {}
+        }
+        let indic_p = if use_indic_shaper {
+            if cmap_opt is .Some(cm_i) {
+                if sel_opt_cached is .Some(sl_i) {
+                    bloodbuzz.indic.build_indic_plan(font_data, cfg.face_index, cm_i, sl_i, gdef_c, gdef_info_c, cfg, vc, iso_script, m.num_glyphs)
+                } else {
+                    bloodbuzz.indic.IndicPlanCache {}
+                }
+            } else {
+                bloodbuzz.indic.IndicPlanCache {}
+            }
+        } else {
+            bloodbuzz.indic.IndicPlanCache {}
+        }
+        let gpos_p = if apply_gpos_flag {
+            bloodbuzz.gpos.build_gpos_plan(font_data, cfg.face_index, cfg, iso_script, vc, m.num_glyphs)
+        } else {
+            bloodbuzz.gpos.GposPlanCache {}
+        }
+        let saved_raw_cfg = cfg.clone()
+        saved_raw_cfg.direction = orig_cfg_dir
+        let gmap = bloodbuzz.ot.build_gdef_map(gdef_c, gdef_info_c, m.num_glyphs)
+        let hadv_c: Vec<i32> = if m.num_glyphs > 0 && m.num_glyphs <= 16384 {
+            let v: Vec<i32> = Vec.with_capacity(m.num_glyphs.to_u64())
+            for _ in 0..m.num_glyphs.to_u64() { v.push(-1i32) }
+            move v
+        } else {
+            []
+        }
+        let acmap: Vec<u32> = Vec.with_capacity(128)
+        let armap: Vec<u32> = if use_arabic_shaper { Vec.with_capacity(256) } else { [] }
+        let dmap: Vec<u32> = if iso_script == bloodbuzz.reader.tag('D', 'e', 'v', 'a') { Vec.with_capacity(128) } else { [] }
+        if cmap_opt is .Some(cm) {
+            if sel_opt_cached is .Some(sl) {
+                for cp_i in 0u32..128u32 {
+                    acmap.push(bloodbuzz.cmap.map_nominal(cm, sl, cp_i) ?? 0u32)
+                }
+                if use_arabic_shaper {
+                    for cp_a in 0x0600u32..0x0700u32 {
+                        let g = bloodbuzz.cmap.map_nominal(cm, sl, cp_a) ?? 0u32
+                        let plain = g != 0 &&
+                            !bloodbuzz.unicode.is_default_ignorable(cp_a) &&
+                            !bloodbuzz.unicode.is_mark(cp_a) &&
+                            bloodbuzz.unicode.modified_combining_class(cp_a) == 0
+                        armap.push(if plain { g | 0x8000_0000u32 } else { g })
+                    }
+                }
+                if iso_script == bloodbuzz.reader.tag('D', 'e', 'v', 'a') {
+                    for cp_d in 0x0900u32..0x0980u32 {
+                        dmap.push(bloodbuzz.cmap.map_nominal(cm, sl, cp_d) ?? 0u32)
+                    }
+                }
+            }
+        }
+        let zwnj_gid_c: Option<u32> = if cmap_opt is .Some(cm) {
+            if sel_opt_cached is .Some(sl) {
+                map_with_fallbacks(cm, sl, 0x200Cu32)
+            } else { .None }
+        } else { .None }
+        let saved_font_key = if known_opts_hit { cache.font_key.clone() } else { font_key.clone() }
+        let saved_opts_str = if known_opts_hit { cache.opts_str.clone() } else { opts_str.clone() }
+        cache = ShapePlanCache {
+            valid: true,
+            font_key: move saved_font_key,
+            opts_str: move saved_opts_str,
+            raw_cfg: move saved_raw_cfg,
+            iso_script: iso_script,
+            dir_code: dir_code,
+            vc: vc.clone(),
+            m: m,
+            gdef_info: gdef_info_c,
+            has_gsub_table: has_gsub_table,
+            has_gpos_table: has_gpos_table,
+            has_kerx_table: has_kerx_table,
+            has_gpos_kern: has_gpos_kern,
+            disable_gpos: disable_gpos,
+            apply_morx: apply_morx,
+            kern_info: kern_info,
+            gsub_chosen_tag: gsub_chosen_tag,
+            cmap_span: cmap_span,
+            hmtx_span: hmtx_sp,
+            hvar_span: hvar_sp,
+            gdef_span: gdef_sp,
+            gsub_span: gsub_span_cur,
+            gpos_span: gpos_span_cur,
+            cmap_sel: sel_opt_cached,
+            space_gid_opt: space_gid_opt,
+            zwnj_gid_opt: zwnj_gid_c,
+            ascii_cmap: move acmap,
+            arab_cmap: move armap,
+            deva_cmap: move dmap,
+            gdef_map: move gmap,
+            hadv_cache: move hadv_c,
+            gsub_plan: move gsub_p,
+            indic_plan: move indic_p,
+            gpos_plan: move gpos_p,
+        }
+        cache_hit = true
+    }
+
+    // 3. Substitution: AAT `morx`/`mort` OR OpenType `GSUB` (in logical order)
+    if apply_morx {
+        bloodbuzz.aat_morx.apply_morx(font_data, cfg.face_index, cfg, mut buf)
+        if apply_gpos_flag {
+            bloodbuzz.buffer.delete_aat_deleted_glyphs(mut buf)
+        }
+    } else if use_arabic_shaper {
+        bloodbuzz.arabic.compute_joining(cfg, mut buf)
+        if cache_hit && cache.gsub_plan.valid {
+            if cache.gsub_span is .Some(gsp) {
+                if bloodbuzz.reader.slice_range(font_data, gsp.offset, gsp.length) is .Some(gsub_t) {
+                    let empty_gs: Vec<u8> = []
+                    let gdef_s: [u8] = if cache.gdef_span is .Some(dsp) {
+                        bloodbuzz.reader.slice_range(font_data, dsp.offset, dsp.length) ?? empty_gs.view_of()
+                    } else {
+                        empty_gs.view_of()
+                    }
+                    bloodbuzz.ot.apply_gsub_with_plan(font_data, cfg.face_index, gsub_t, gdef_s, cache.gdef_info, cache.gdef_map.view_of(), cfg, cache.gsub_plan, mut buf)
+                }
+            }
+        } else {
+            bloodbuzz.ot.apply_gsub_arabic(font_data, cfg.face_index, cfg, vc, mut buf, ot_script_tag)
+        }
+    } else if use_indic_shaper {
+        if cmap_opt is .Some(cmap) {
+            if sel_opt_cached is .Some(sel) {
+                if cache_hit && cache.indic_plan.valid {
+                    let empty_ig: Vec<u8> = []
+                    let gsub_i: [u8] = if cache.gsub_span is .Some(gsp) {
+                        bloodbuzz.reader.slice_range(font_data, gsp.offset, gsp.length) ?? empty_ig.view_of()
+                    } else {
+                        empty_ig.view_of()
+                    }
+                    let gdef_i: [u8] = if cache.gdef_span is .Some(dsp) {
+                        bloodbuzz.reader.slice_range(font_data, dsp.offset, dsp.length) ?? empty_ig.view_of()
+                    } else {
+                        empty_ig.view_of()
+                    }
+                    bloodbuzz.indic.apply_gsub_indic_with_plan(cmap, sel, gsub_i, gdef_i, cache.gdef_info, cache.gdef_map.view_of(), cfg, iso_script, mut cache.indic_plan, mut buf)
+                } else {
+                    bloodbuzz.indic.apply_gsub_indic(font_data, cfg.face_index, cmap, sel, cfg, vc, mut buf, iso_script)
+                }
+            }
+        }
+    } else if use_universal_shaper {
+        if cmap_opt is .Some(cmap) {
+            if sel_opt_cached is .Some(sel) {
+                bloodbuzz.use_shaper.apply_gsub_use(font_data, cfg.face_index, cmap, sel, cfg, vc, mut buf, iso_script)
+            }
+        }
+    } else if is_khmer {
+        if cmap_opt is .Some(cmap) {
+            if sel_opt_cached is .Some(sel) {
+                bloodbuzz.khmer.apply_gsub_khmer(font_data, cfg.face_index, cmap, sel, cfg, vc, mut buf, iso_script)
+            }
+        }
+    } else if use_myanmar_shaper {
+        if cmap_opt is .Some(cmap) {
+            if sel_opt_cached is .Some(sel) {
+                bloodbuzz.myanmar.apply_gsub_myanmar(font_data, cfg.face_index, cmap, sel, cfg, vc, mut buf, iso_script)
+            }
+        }
+    } else {
+        if cache_hit && cache.gsub_plan.valid {
+            if cache.gsub_span is .Some(gsp) {
+                if bloodbuzz.reader.slice_range(font_data, gsp.offset, gsp.length) is .Some(gsub_t) {
+                    let empty_gs: Vec<u8> = []
+                    let gdef_s: [u8] = if cache.gdef_span is .Some(dsp) {
+                        bloodbuzz.reader.slice_range(font_data, dsp.offset, dsp.length) ?? empty_gs.view_of()
+                    } else {
+                        empty_gs.view_of()
+                    }
+                    bloodbuzz.ot.apply_gsub_with_plan(font_data, cfg.face_index, gsub_t, gdef_s, cache.gdef_info, cache.gdef_map.view_of(), cfg, cache.gsub_plan, mut buf)
+                }
+            }
+        } else {
+            bloodbuzz.ot.apply_gsub(font_data, cfg.face_index, cfg, vc, mut buf, ot_script_tag)
+        }
+    }
+
+    // 4. Reverse buffer for RTL visual order, then hide default ignorables in visual order
+    // (When AAT morx/kerx runs, defer hiding default ignorables until post-positioning!)
+    let defer_hide_di = apply_morx || apply_kerx_flag
+    if is_rtl {
+        bloodbuzz.buffer.reverse(mut buf)
+    }
+    if !defer_hide_di && !cfg.preserve_default_ignorables {
+        let has_unsub_di = false
+        for di_k in 0..buf.infos.len() {
+            if buf.infos[di_k].is_default_ignorable && !buf.infos[di_k].is_substituted {
+                has_unsub_di = true
+                break
+            }
+        }
+        if has_unsub_di {
+        let filtered: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(buf.infos.len())
+        let pending_fwd_cluster: Option<u32> = .None
+        for i in 0..buf.infos.len() {
+            let info = buf.infos[i]
+            if info.is_default_ignorable && !info.is_substituted {
+                let will_delete = cfg.remove_default_ignorables || space_gid_opt.is_none()
+                if will_delete {
+                    let del_cl = info.cluster
+                    let del_fl = info.flags
+                    let next_same = (i + 1 < buf.infos.len()) && (buf.infos[i + 1].cluster == del_cl)
+                    if !next_same {
+                        if !filtered.is_empty() {
+                            let old_cl = filtered[filtered.len() - 1].cluster
+                            if del_cl < old_cl {
+                                let k = filtered.len()
+                                while k > 0 && filtered[k - 1].cluster == old_cl {
+                                    k -= 1
+                                    filtered[k].cluster = del_cl
+                                    filtered[k].flags = del_fl
+                                }
+                            }
+                        } else if pending_fwd_cluster is .Some(pc) {
+                            if del_cl < pc { pending_fwd_cluster = .Some(del_cl) }
+                        } else {
+                            pending_fwd_cluster = .Some(del_cl)
+                        }
+                    }
+                    continue
+                }
+                if space_gid_opt is .Some(sgid) {
+                    info.glyph_id = sgid
+                    if pending_fwd_cluster is .Some(pc) {
+                        if pc < info.cluster { info.cluster = pc }
+                        pending_fwd_cluster = .None
+                    }
+                    filtered.push(info)
+                }
+            } else {
+                if pending_fwd_cluster is .Some(pc) {
+                    let orig_cl = info.cluster
+                    if pc < orig_cl {
+                        info.cluster = pc
+                        let k = i + 1
+                        while k < buf.infos.len() && buf.infos[k].cluster == orig_cl {
+                            buf.infos[k].cluster = pc
+                            k += 1
+                        }
+                    }
+                    pending_fwd_cluster = .None
+                }
+                filtered.push(info)
+            }
+        }
+        buf.infos = move filtered
+        }
+    }
+
+    // 6. Default positioning (hmtx / vmtx + vertical origin + space fallback)
+    let n = buf.infos.len()
+    buf.pos.clear()
+    let hmtx_opt: Option<[u8]> = if !is_vertical {
+        if cache_hit {
+            if cache.hmtx_span is .Some(hsp) {
+                bloodbuzz.reader.slice_range(font_data, hsp.offset, hsp.length)
+            } else {
+                .None
+            }
+        } else {
+            bloodbuzz.sfnt.find_table(font_data, cfg.face_index, bloodbuzz.reader.tag('h', 'm', 't', 'x'))
+        }
+    } else {
+        .None
+    }
+    let empty_hmtx: Vec<u8> = []
+    let has_hmtx = hmtx_opt.is_some()
+    let hmtx_slice: [u8] = if hmtx_opt is .Some(h) { h } else { empty_hmtx.view_of() }
+    let hvar_opt: Option<[u8]> = if !is_vertical && vc.active {
+        if cache_hit {
+            if cache.hvar_span is .Some(hvsp) {
+                bloodbuzz.reader.slice_range(font_data, hvsp.offset, hvsp.length)
+            } else {
+                .None
+            }
+        } else {
+            bloodbuzz.sfnt.find_table(font_data, cfg.face_index, bloodbuzz.reader.tag('H', 'V', 'A', 'R'))
+        }
+    } else {
+        .None
+    }
+    let has_hvar = hvar_opt.is_some()
+    let hvar_slice: [u8] = if hvar_opt is .Some(hv) { hv } else { empty_hmtx.view_of() }
+    for i in 0..n {
+        let info = buf.infos[i]
+        let gid = info.glyph_id
+        let st = info.space_type
+        if info.is_aat_deleted || (!defer_hide_di && info.is_default_ignorable && !info.is_substituted && !cfg.preserve_default_ignorables) {
+            buf.pos.push(bloodbuzz.buffer.GlyphPosition {})
+            continue
+        }
+        if is_vertical {
+            let vadv = bloodbuzz.metrics.vertical_advance_var(font_data, cfg.face_index, m, gid, vc)
+            let final_vadv = if st != 0 && cmap_opt is .Some(cmap) {
+                if bloodbuzz.cmap.select_cmap(cmap) is .Some(sel) {
+                    fallback_space_advance(font_data, cfg.face_index, m, cmap, sel, st, vadv, true)
+                } else {
+                    vadv
+                }
+            } else {
+                vadv
+            }
+            let orig = bloodbuzz.metrics.vertical_origin_var(font_data, cfg.face_index, m, gid, vc)
+            buf.pos.push(bloodbuzz.buffer.GlyphPosition {
+                x_advance: 0,
+                y_advance: final_vadv,
+                x_offset: -orig.x,
+                y_offset: -orig.y,
+            })
+        } else {
+            let hadv: i32 = if cache_hit && gid.to_u64() < cache.hadv_cache.len() {
+                let cv = cache.hadv_cache[gid.to_u64()]
+                if cv >= 0 {
+                    cv
+                } else {
+                    let comp = bloodbuzz.metrics.horizontal_advance_from_hmtx(font_data, cfg.face_index, hmtx_slice, has_hmtx, hvar_slice, has_hvar, m, gid, vc)
+                    if comp >= 0 { cache.hadv_cache[gid.to_u64()] = comp }
+                    comp
+                }
+            } else {
+                bloodbuzz.metrics.horizontal_advance_from_hmtx(font_data, cfg.face_index, hmtx_slice, has_hmtx, hvar_slice, has_hvar, m, gid, vc)
+            }
+            let final_hadv = if st != 0 && cmap_opt is .Some(cmap) {
+                if bloodbuzz.cmap.select_cmap(cmap) is .Some(sel) {
+                    fallback_space_advance(font_data, cfg.face_index, m, cmap, sel, st, hadv, false)
+                } else {
+                    hadv
+                }
+            } else {
+                hadv
+            }
+            buf.pos.push(bloodbuzz.buffer.GlyphPosition {
+                x_advance: final_hadv,
+                y_advance: 0,
+                x_offset: 0,
+                y_offset: 0,
+            })
+        }
+    }
+
+    // 7. Positioning (in logical order): GPOS / kerx / kern / trak + fallback marks (matching HarfRust `shape.rs:326-405`)
+    if is_rtl {
+        bloodbuzz.buffer.reverse(mut buf)
+    }
+    let zwm_mode: u8 = if use_dumber_shaper {
+        bloodbuzz.gpos.ZWM_NONE
+    } else {
+        orig_zwm_mode
+    }
+    let zero_marks = script_zero_marks && (!apply_kerx_flag || apply_gpos_flag) && (!apply_kern_flag || !kern_info.has_machine)
+    let raw_adjust_marks = !apply_gpos_flag && !apply_kerx_flag && (!apply_kern_flag || !kern_info.has_cross)
+    let will_fallback_marks = raw_adjust_marks && script_fallback_position
+    let adjust_marks_on_zero = raw_adjust_marks && !apply_morx && !will_fallback_marks && !is_rtl
+
+    // Zero mark widths early (ZWM_BY_GDEF_EARLY: Myanmar, USE)
+    if zero_marks && zwm_mode == bloodbuzz.gpos.ZWM_BY_GDEF_EARLY {
+        let gdef_opt = bloodbuzz.sfnt.find_table(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+        let empty_g: Vec<u8> = []
+        let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_g.view_of() }
+        let gdef_info = if gdef_opt.is_some() { bloodbuzz.ot.parse_gdef(gdef) } else { bloodbuzz.ot.GdefInfo {} }
+        let has_gdef_classes = gdef_info.has_gdef && gdef_info.glyph_class_off != 0
+        for i in 0..buf.infos.len() {
+            let is_mk = if has_gdef_classes {
+                bloodbuzz.ot.gdef_glyph_class(gdef, gdef_info, buf.infos[i].glyph_id) == bloodbuzz.ot.GDEF_CLASS_MARK
+            } else {
+                bloodbuzz.unicode.general_category(buf.infos[i].codepoint) == bloodbuzz.unicode.GC_NON_SPACING_MARK
+            }
+            if is_mk {
+                if adjust_marks_on_zero {
+                    buf.pos[i].x_offset -= buf.pos[i].x_advance
+                    buf.pos[i].y_offset -= buf.pos[i].y_advance
+                }
+                buf.pos[i].x_advance = 0
+                buf.pos[i].y_advance = 0
+            }
+        }
+    }
+
+    if apply_gpos_flag {
+        let effective_zwm = if zero_marks { zwm_mode } else { bloodbuzz.gpos.ZWM_NONE }
+        if cache_hit && cache.gpos_plan.valid {
+            if cache.gpos_span is .Some(psp) {
+                if bloodbuzz.reader.slice_range(font_data, psp.offset, psp.length) is .Some(gpos_t) {
+                    let empty_gp: Vec<u8> = []
+                    let gdef_p: [u8] = if cache.gdef_span is .Some(dsp) {
+                        bloodbuzz.reader.slice_range(font_data, dsp.offset, dsp.length) ?? empty_gp.view_of()
+                    } else {
+                        empty_gp.view_of()
+                    }
+                    let _ = bloodbuzz.gpos.apply_gpos_with_plan(gpos_t, gdef_p, cache.gdef_info, cache.gdef_map.view_of(), vc, m, cfg.direction, cache.gpos_plan, effective_zwm, mut buf)
+                }
+            }
+        } else {
+            let _ = bloodbuzz.gpos.apply_gpos(font_data, cfg.face_index, m, cfg, mut buf, iso_script, effective_zwm, vc)
+        }
+    }
+    if apply_kerx_flag {
+        bloodbuzz.aat_kerx.apply_kerx(font_data, cfg.face_index, m, cfg, apply_gpos_flag, mut buf)
+    }
+    if apply_kern_flag {
+        bloodbuzz.kern.apply_kern(font_data, cfg.face_index, m, cfg, apply_gpos_flag, mut buf)
+    }
+    bloodbuzz.aat_trak.apply_trak(font_data, cfg.face_index, m, cfg, mut buf)
+
+    // Zero mark widths late when GPOS did not run (or zero_marks with ZWM_BY_GDEF_LATE)
+    if zero_marks && !apply_gpos_flag && zwm_mode == bloodbuzz.gpos.ZWM_BY_GDEF_LATE {
+        let gdef_opt = bloodbuzz.sfnt.find_table(font_data, cfg.face_index, bloodbuzz.reader.tag('G', 'D', 'E', 'F'))
+        let empty_g: Vec<u8> = []
+        let gdef: [u8] = if gdef_opt is .Some(gd) { gd } else { empty_g.view_of() }
+        let gdef_info = if gdef_opt.is_some() { bloodbuzz.ot.parse_gdef(gdef) } else { bloodbuzz.ot.GdefInfo {} }
+        let has_gdef_classes = gdef_info.has_gdef && gdef_info.glyph_class_off != 0
+        for i in 0..buf.infos.len() {
+            let is_mk = if has_gdef_classes {
+                bloodbuzz.ot.gdef_glyph_class(gdef, gdef_info, buf.infos[i].glyph_id) == bloodbuzz.ot.GDEF_CLASS_MARK
+            } else {
+                bloodbuzz.unicode.general_category(buf.infos[i].codepoint) == bloodbuzz.unicode.GC_NON_SPACING_MARK
+            }
+            if is_mk {
+                if adjust_marks_on_zero {
+                    buf.pos[i].x_offset -= buf.pos[i].x_advance
+                    buf.pos[i].y_offset -= buf.pos[i].y_advance
+                }
+                buf.pos[i].x_advance = 0
+                buf.pos[i].y_advance = 0
+            }
+        }
+    }
+
+    // Zero-width default ignorables before finishing offsets (when deferred for AAT)
+    if defer_hide_di && !cfg.preserve_default_ignorables && !cfg.remove_default_ignorables {
+        for i in 0..buf.infos.len() {
+            if buf.infos[i].is_default_ignorable && !buf.infos[i].is_substituted {
+                buf.pos[i].x_advance = 0
+                buf.pos[i].y_advance = 0
+                if !is_vertical {
+                    buf.pos[i].x_offset = 0
+                } else {
+                    buf.pos[i].y_offset = 0
+                }
+            }
+        }
+    }
+
+    // Propagate AAT kerx/kern mark & cursive attachment offsets (only if an attachment was actually made!)
+    if buf.has_gpos_attachment {
+        bloodbuzz.gpos.propagate_all_attachments(mut buf, cfg.direction)
+    }
+
+    if will_fallback_marks {
+        bloodbuzz.fallback.position_marks(font_data, cfg.face_index, m, vc, cfg.direction, !is_rtl, mut buf)
+    }
+    if is_rtl {
+        bloodbuzz.buffer.reverse(mut buf)
+    }
+
+    // 8. Post-positioning AAT deleted glyph removal, variation selector fallback & deferred hide_default_ignorables
+    if apply_morx && !apply_gpos_flag {
+        bloodbuzz.buffer.delete_aat_deleted_glyphs(mut buf)
+    }
+    if cfg.has_not_found_vs_glyph {
+        for i in 0..buf.infos.len() {
+            if buf.infos[i].is_unmatched_vs {
+                buf.infos[i].glyph_id = cfg.not_found_vs_glyph
+                if i < buf.pos.len() {
+                    buf.pos[i].x_advance = 0
+                    buf.pos[i].y_advance = 0
+                    buf.pos[i].x_offset = 0
+                    buf.pos[i].y_offset = 0
+                }
+                buf.infos[i].is_unmatched_vs = false
+            }
+        }
+    }
+    if defer_hide_di && !cfg.preserve_default_ignorables {
+        let n_di = buf.infos.len()
+        let out_infos: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(n_di)
+        let out_pos: Vec<bloodbuzz.buffer.GlyphPosition> = Vec.with_capacity(n_di)
+        let pending_fwd_cluster: Option<u32> = .None
+        for i in 0..n_di {
+            let info = buf.infos[i]
+            if info.is_default_ignorable && !info.is_substituted {
+                let will_delete = cfg.remove_default_ignorables || space_gid_opt.is_none()
+                if will_delete {
+                    let del_cl = info.cluster
+                    let next_same = (i + 1 < n_di) && (buf.infos[i + 1].cluster == del_cl)
+                    if !next_same {
+                        if !out_infos.is_empty() {
+                            let old_cl = out_infos[out_infos.len() - 1].cluster
+                            if del_cl < old_cl {
+                                let k = out_infos.len()
+                                while k > 0 && out_infos[k - 1].cluster == old_cl {
+                                    k -= 1
+                                    out_infos[k].cluster = del_cl
+                                }
+                            }
+                        } else if pending_fwd_cluster is .Some(pc) {
+                            if del_cl < pc { pending_fwd_cluster = .Some(del_cl) }
+                        } else {
+                            pending_fwd_cluster = .Some(del_cl)
+                        }
+                    }
+                    continue
+                }
+                if space_gid_opt is .Some(sgid) {
+                    info.glyph_id = sgid
+                    if pending_fwd_cluster is .Some(pc) {
+                        if pc < info.cluster { info.cluster = pc }
+                        pending_fwd_cluster = .None
+                    }
+                    out_infos.push(info)
+                    out_pos.push(buf.pos[i])
+                }
+            } else {
+                if pending_fwd_cluster is .Some(pc) {
+                    let orig_cl = info.cluster
+                    if pc < orig_cl {
+                        info.cluster = pc
+                        let k = i + 1
+                        while k < n_di && buf.infos[k].cluster == orig_cl {
+                            buf.infos[k].cluster = pc
+                            k += 1
+                        }
+                    }
+                    pending_fwd_cluster = .None
+                }
+                out_infos.push(info)
+                out_pos.push(buf.pos[i])
+            }
+        }
+        buf.infos = move out_infos
+        buf.pos = move out_pos
+    }
+
+    // 9. Arabic/Syriac `stch` stretching post-positioning & glyph flag propagation
+    if use_arabic_shaper {
+        bloodbuzz.arabic.apply_stch(font_data, cfg.face_index, m, vc, cfg.direction, mut buf)
+    }
+
+    if cfg.show_flags {
+        bloodbuzz.buffer.propagate_flags(mut buf)
+    }
+    bloodbuzz.buffer.serialize_into(buf, font_data, cfg, mut out)
+    if opts_hit && !cache_rebuilt {
+        cfg.direction = orig_cfg_dir
+        cache.raw_cfg = move cfg
+    }
+    if vc_moved_out {
+        cache.vc = move vc
+    }
+    cache.scratch_buf = move buf
+}
+
+/// Complex Indic/SEA/USE shapers set `fallback_position = false`, disabling legacy `kern` fallback.
+priv fn script_allows_fallback_kern(sc: u32) -> bool {
+    if sc == bloodbuzz.reader.tag('D', 'e', 'v', 'a') ||
+       sc == bloodbuzz.reader.tag('B', 'e', 'n', 'g') ||
+       sc == bloodbuzz.reader.tag('G', 'u', 'r', 'u') ||
+       sc == bloodbuzz.reader.tag('G', 'u', 'j', 'r') ||
+       sc == bloodbuzz.reader.tag('O', 'r', 'y', 'a') ||
+       sc == bloodbuzz.reader.tag('T', 'a', 'm', 'l') ||
+       sc == bloodbuzz.reader.tag('T', 'e', 'l', 'u') ||
+       sc == bloodbuzz.reader.tag('K', 'n', 'd', 'a') ||
+       sc == bloodbuzz.reader.tag('M', 'l', 'y', 'm') ||
+       sc == bloodbuzz.reader.tag('S', 'i', 'n', 'h') ||
+       sc == bloodbuzz.reader.tag('K', 'h', 'm', 'r') ||
+       sc == bloodbuzz.reader.tag('M', 'y', 'm', 'r') ||
+       sc == bloodbuzz.reader.tag('Q', 'a', 'a', 'g') ||
+       sc == bloodbuzz.reader.tag('T', 'h', 'a', 'i') ||
+       sc == bloodbuzz.reader.tag('L', 'a', 'o', 'o') ||
+       sc == bloodbuzz.reader.tag('T', 'i', 'b', 't') ||
+       sc == bloodbuzz.reader.tag('B', 'u', 'h', 'd') ||
+       sc == bloodbuzz.reader.tag('H', 'a', 'n', 'o') ||
+       sc == bloodbuzz.reader.tag('T', 'g', 'l', 'g') ||
+       sc == bloodbuzz.reader.tag('T', 'a', 'g', 'b') ||
+       sc == bloodbuzz.reader.tag('L', 'i', 'm', 'b') ||
+       sc == bloodbuzz.reader.tag('T', 'a', 'l', 'e') ||
+       sc == bloodbuzz.reader.tag('B', 'u', 'g', 'i') ||
+       sc == bloodbuzz.reader.tag('K', 'h', 'a', 'r') ||
+       sc == bloodbuzz.reader.tag('S', 'y', 'l', 'o') ||
+       sc == bloodbuzz.reader.tag('T', 'f', 'n', 'g') ||
+       sc == bloodbuzz.reader.tag('B', 'a', 'l', 'i') ||
+       sc == bloodbuzz.reader.tag('C', 'h', 'a', 'm') ||
+       sc == bloodbuzz.reader.tag('K', 'a', 'l', 'i') ||
+       sc == bloodbuzz.reader.tag('L', 'e', 'p', 'c') ||
+       sc == bloodbuzz.reader.tag('R', 'j', 'n', 'g') ||
+       sc == bloodbuzz.reader.tag('S', 'a', 'u', 'r') ||
+       sc == bloodbuzz.reader.tag('S', 'u', 'n', 'd') ||
+       sc == bloodbuzz.reader.tag('E', 'g', 'y', 'p') ||
+       sc == bloodbuzz.reader.tag('J', 'a', 'v', 'a') ||
+       sc == bloodbuzz.reader.tag('K', 't', 'h', 'i') ||
+       sc == bloodbuzz.reader.tag('M', 't', 'e', 'i') ||
+       sc == bloodbuzz.reader.tag('L', 'a', 'n', 'a') ||
+       sc == bloodbuzz.reader.tag('T', 'a', 'v', 't') ||
+       sc == bloodbuzz.reader.tag('B', 'a', 't', 'k') ||
+       sc == bloodbuzz.reader.tag('B', 'r', 'a', 'h') ||
+       sc == bloodbuzz.reader.tag('C', 'a', 'k', 'm') ||
+       sc == bloodbuzz.reader.tag('P', 'l', 'r', 'd') ||
+       sc == bloodbuzz.reader.tag('S', 'h', 'r', 'd') ||
+       sc == bloodbuzz.reader.tag('T', 'a', 'k', 'r') ||
+       sc == bloodbuzz.reader.tag('D', 'u', 'p', 'l') ||
+       sc == bloodbuzz.reader.tag('G', 'r', 'a', 'n') ||
+       sc == bloodbuzz.reader.tag('K', 'h', 'o', 'j') ||
+       sc == bloodbuzz.reader.tag('S', 'i', 'n', 'd') ||
+       sc == bloodbuzz.reader.tag('M', 'a', 'h', 'j') ||
+       sc == bloodbuzz.reader.tag('M', 'o', 'd', 'i') ||
+       sc == bloodbuzz.reader.tag('H', 'm', 'n', 'g') ||
+       sc == bloodbuzz.reader.tag('S', 'i', 'd', 'd') ||
+       sc == bloodbuzz.reader.tag('T', 'i', 'r', 'h') ||
+       sc == bloodbuzz.reader.tag('A', 'h', 'o', 'm') ||
+       sc == bloodbuzz.reader.tag('M', 'u', 'l', 't') ||
+       sc == bloodbuzz.reader.tag('B', 'h', 'k', 's') ||
+       sc == bloodbuzz.reader.tag('M', 'a', 'r', 'c') ||
+       sc == bloodbuzz.reader.tag('N', 'e', 'w', 'a') ||
+       sc == bloodbuzz.reader.tag('G', 'o', 'n', 'm') ||
+       sc == bloodbuzz.reader.tag('S', 'o', 'y', 'o') ||
+       sc == bloodbuzz.reader.tag('Z', 'a', 'n', 'b') ||
+       sc == bloodbuzz.reader.tag('D', 'o', 'g', 'r') ||
+       sc == bloodbuzz.reader.tag('G', 'o', 'n', 'g') ||
+       sc == bloodbuzz.reader.tag('M', 'a', 'k', 'a') ||
+       sc == bloodbuzz.reader.tag('M', 'e', 'd', 'f') ||
+       sc == bloodbuzz.reader.tag('S', 'o', 'g', 'o') ||
+       sc == bloodbuzz.reader.tag('E', 'l', 'y', 'm') ||
+       sc == bloodbuzz.reader.tag('N', 'a', 'n', 'd') ||
+       sc == bloodbuzz.reader.tag('H', 'm', 'n', 'p') ||
+       sc == bloodbuzz.reader.tag('W', 'c', 'h', 'o') ||
+       sc == bloodbuzz.reader.tag('C', 'h', 'r', 's') ||
+       sc == bloodbuzz.reader.tag('D', 'i', 'a', 'k') ||
+       sc == bloodbuzz.reader.tag('K', 'i', 't', 's') ||
+       sc == bloodbuzz.reader.tag('Y', 'e', 'z', 'i') ||
+       sc == bloodbuzz.reader.tag('C', 'p', 'm', 'n') ||
+       sc == bloodbuzz.reader.tag('T', 'n', 's', 'a') ||
+       sc == bloodbuzz.reader.tag('T', 'o', 't', 'o') ||
+       sc == bloodbuzz.reader.tag('V', 'i', 't', 'h') ||
+       sc == bloodbuzz.reader.tag('K', 'a', 'w', 'i') ||
+       sc == bloodbuzz.reader.tag('N', 'a', 'g', 'm') ||
+       sc == bloodbuzz.reader.tag('G', 'a', 'r', 'a') ||
+       sc == bloodbuzz.reader.tag('G', 'u', 'k', 'h') ||
+       sc == bloodbuzz.reader.tag('K', 'r', 'a', 'i') ||
+       sc == bloodbuzz.reader.tag('O', 'n', 'a', 'o') ||
+       sc == bloodbuzz.reader.tag('S', 'u', 'n', 'u') ||
+       sc == bloodbuzz.reader.tag('T', 'o', 'd', 'r') ||
+       sc == bloodbuzz.reader.tag('T', 'u', 't', 'g') {
+        return false
+    }
+    true
+}

@@ -1,0 +1,587 @@
+namespace bloodbuzz.arabic_fallback
+
+const ARABIC_PUA_U8: [u8; 453] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 3, 0,
+    4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 5, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 6, 0, 7, 0, 0, 8, 0, 0, 0, 9, 0, 0,
+    10, 0, 11, 12, 13, 14, 15, 16, 17, 18, 0, 19, 20, 0, 0, 0,
+    21, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23,
+    24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 33,
+    0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0,
+    0, 0, 0, 0, 0, 0, 0, 33, 67, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 101, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 152,
+    186, 12, 13, 0, 254, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3,
+    4, 0, 0, 5, 6, 0, 0, 0, 0, 0, 0, 7, 8, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9,
+    0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0, 0,
+    0, 0, 12, 0, 0, 0, 0, 0, 13, 0, 0, 14, 15, 16, 17, 18,
+    19, 20, 21, 22, 0, 23, 24, 25, 26, 27, 0, 0, 0, 28, 29, 30,
+    31, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 33, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 34, 35, 36, 0, 0, 0, 0, 0, 0,
+    0, 37, 0, 0, 38, 39, 40, 0, 41, 42, 0, 0, 43, 44, 0, 45,
+    46, 47, 0, 0, 0, 0, 0, 0, 0, 48, 49, 0, 50, 51, 52, 53,
+    54, 55, 0, 0, 0, 0, 0, 56, 57, 58, 59, 60, 61, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 62, 0, 0, 63, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
+    92, 93, 94, 95, 96,
+]
+
+const ARABIC_PUA_U16: [u16; 697] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 61728, 61729, 61730, 0,
+    0, 61733, 0, 0, 61736, 61737, 61738, 61739, 61790, 61741, 61742, 61743,
+    61872, 61873, 61874, 61875, 61876, 61877, 61878, 61879, 61880, 61881, 61754, 61755,
+    0, 61757, 0, 61759, 0, 0, 0, 61787, 61788, 61789, 0, 0,
+    0, 0, 0, 61731, 0, 0, 0, 0, 0, 0, 0, 61732,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 61734,
+    0, 0, 0, 0, 0, 0, 0, 61735, 0, 0, 0, 0,
+    61740, 0, 0, 0, 0, 0, 0, 61755, 0, 0, 0, 61759,
+    0, 61869, 61765, 61763, 61883, 61767, 61882, 61761, 61770, 61865, 61772, 61774,
+    61777, 61780, 61783, 61784, 61785, 61786, 61792, 61794, 61796, 61798, 61800, 61801,
+    61802, 61806, 61810, 0, 0, 0, 0, 0, 61791, 61813, 61816, 61818,
+    61820, 61822, 61921, 61860, 61861, 61868, 61864, 61895, 61896, 61899, 61892, 61893,
+    61898, 61897, 61894, 0, 0, 0, 0, 0, 61744, 61745, 61746, 61747,
+    61748, 61749, 61750, 61751, 61752, 61753, 0, 61790, 61790, 0, 0, 0,
+    0, 0, 0, 0, 61708, 61709, 61710, 61711, 61756, 61758, 0, 0,
+    0, 0, 0, 0, 0, 61765, 61766, 61763, 61764, 61883, 61883, 61767,
+    61768, 61882, 61871, 61870, 61870, 61761, 61762, 61770, 61770, 61769, 61769, 61865,
+    61866, 61772, 61772, 61771, 61771, 61774, 61774, 61773, 61773, 61777, 61776, 61775,
+    61775, 61780, 61779, 61778, 61778, 61783, 61782, 61781, 61781, 61784, 61784, 61785,
+    61785, 61786, 61786, 61792, 61792, 61794, 61794, 61793, 61793, 61796, 61796, 61795,
+    61795, 61798, 61798, 61797, 61797, 61800, 61800, 61799, 61799, 61801, 61801, 61801,
+    61801, 61802, 61802, 61802, 61802, 61806, 61805, 61803, 61804, 61810, 61809, 61807,
+    61808, 61813, 61813, 61811, 61812, 61816, 61816, 61814, 61815, 61818, 61818, 61817,
+    61817, 61820, 61820, 61819, 61819, 61822, 61822, 61821, 61821, 61921, 61921, 61823,
+    61823, 61860, 61859, 61857, 61858, 61861, 61861, 61868, 61867, 61864, 61863, 61862,
+    61862, 61888, 61889, 61886, 61887, 61890, 61891, 61885, 61884, 0, 0, 0,
+    0, 61984, 61985, 61986, 0, 0, 61989, 0, 0, 61992, 61993, 61994,
+    61995, 62046, 61997, 61998, 61999, 0, 0, 62010, 62011, 0, 62013, 0,
+    62015, 0, 0, 0, 62043, 0, 62045, 0, 0, 0, 0, 0,
+    61987, 0, 0, 0, 61988, 0, 0, 0, 61990, 0, 0, 0,
+    61991, 61996, 0, 0, 0, 0, 0, 0, 62011, 0, 0, 0,
+    62015, 0, 62165, 62021, 62019, 62170, 62023, 62169, 62017, 62028, 62161, 62032,
+    62036, 62040, 62048, 62052, 62053, 62055, 62057, 62059, 62064, 62068, 62072, 62078,
+    62114, 62115, 62122, 62126, 0, 62047, 62130, 62134, 62138, 62142, 62146, 62150,
+    62154, 62155, 62164, 62160, 62183, 62184, 62187, 62180, 62181, 62186, 62185, 62182,
+    0, 62000, 62001, 62002, 62003, 62004, 62005, 62006, 62007, 62008, 62009, 0,
+    62046, 62046, 0, 0, 0, 61964, 61965, 61966, 61967, 62012, 62014, 0,
+    0, 61954, 0, 61981, 0, 0, 0, 61955, 0, 61982, 0, 61956,
+    0, 0, 0, 62111, 0, 0, 0, 0, 61970, 61971, 61972, 61957,
+    62101, 61980, 0, 0, 0, 0, 0, 61958, 0, 61983, 0, 0,
+    0, 0, 0, 62191, 0, 62188, 62189, 62192, 0, 0, 0, 61973,
+    0, 0, 62098, 0, 0, 61974, 0, 0, 62099, 0, 61975, 0,
+    0, 62100, 0, 0, 0, 62080, 62081, 62082, 62102, 0, 62083, 62084,
+    62085, 62103, 0, 0, 0, 62106, 0, 62107, 0, 62108, 0, 0,
+    0, 61976, 0, 0, 0, 0, 62086, 62087, 62088, 62109, 61978, 62089,
+    62090, 62091, 62110, 62093, 62094, 0, 62104, 0, 0, 0, 0, 62095,
+    62096, 62097, 62105, 0, 0, 61977, 0, 0, 0, 0, 0, 62075,
+    62077, 61968, 0, 0, 0, 0, 62021, 62022, 62019, 62020, 62170, 62171,
+    62023, 62024, 62169, 62168, 62166, 62167, 62017, 62018, 62028, 62027, 62025, 62026,
+    62161, 62162, 62032, 62031, 62029, 62030, 62036, 62035, 62033, 62034, 62040, 62039,
+    62037, 62038, 62048, 62044, 62041, 62042, 62052, 62051, 62049, 62050, 62053, 62054,
+    62055, 62056, 62057, 62058, 62059, 62060, 62064, 62063, 62061, 62062, 62068, 62067,
+    62065, 62066, 62072, 62071, 62069, 62070, 62078, 62076, 62073, 62074, 62114, 62113,
+    62079, 62193, 62118, 62117, 62115, 62116, 62122, 62121, 62119, 62120, 62126, 62125,
+    62123, 62124, 62130, 62129, 62127, 62128, 62134, 62133, 62131, 62132, 62138, 62137,
+    62135, 62136, 62142, 62141, 62139, 62140, 62146, 62145, 62143, 62144, 62150, 62149,
+    62147, 62148, 62154, 62153, 62151, 62152, 62155, 62156, 62164, 62163, 62160, 62159,
+    62157, 62158, 62176, 62177, 62174, 62175, 62178, 62179, 62172, 62173, 0, 0,
+    0,
+]
+
+priv fn pua_b4(off: u64, i: u64) -> u64 {
+    let b = ARABIC_PUA_U8[off + (i >> 1)].to_u64()
+    (b >> ((i & 1) << 2)) & 15
+}
+
+pub fn pua_simp_map(u32_cp: u32) -> u32 {
+    let u = u32_cp.to_u64()
+    if u >= 65277 { return 0 }
+    let top = (13835058055282164225u64 >> ((u >> 11) << 1)) & 3
+    let i1 = pua_b4(0, (top << 4) + ((u >> 7) & 15))
+    let i2 = ARABIC_PUA_U8[31 + (i1 << 4) + ((u >> 3) & 15)].to_u64()
+    ARABIC_PUA_U16[(i2 << 3) + (u & 7)].to_u32()
+}
+
+pub fn pua_trad_map(u32_cp: u32) -> u32 {
+    let u = u32_cp.to_u64()
+    if u >= 65277 { return 0 }
+    let i0 = pua_b4(127, u >> 10)
+    let i1 = pua_b4(159, (i0 << 4) + ((u >> 6) & 15))
+    let i2 = ARABIC_PUA_U8[197 + (i1 << 4) + ((u >> 2) & 15)].to_u64()
+    ARABIC_PUA_U16[309 + (i2 << 2) + (u & 3)].to_u32()
+}
+
+// Shaping table: [base, init, medi, fina, isol]
+const SHAPING_TABLE: [u32; 380] = [
+    0x0621, 0x0000, 0x0000, 0x0000, 0xFE80,
+    0x0622, 0x0000, 0x0000, 0xFE82, 0xFE81,
+    0x0623, 0x0000, 0x0000, 0xFE84, 0xFE83,
+    0x0624, 0x0000, 0x0000, 0xFE86, 0xFE85,
+    0x0625, 0x0000, 0x0000, 0xFE88, 0xFE87,
+    0x0626, 0xFE8B, 0xFE8C, 0xFE8A, 0xFE89,
+    0x0627, 0x0000, 0x0000, 0xFE8E, 0xFE8D,
+    0x0628, 0xFE91, 0xFE92, 0xFE90, 0xFE8F,
+    0x0629, 0x0000, 0x0000, 0xFE94, 0xFE93,
+    0x062A, 0xFE97, 0xFE98, 0xFE96, 0xFE95,
+    0x062B, 0xFE9B, 0xFE9C, 0xFE9A, 0xFE99,
+    0x062C, 0xFE9F, 0xFEA0, 0xFE9E, 0xFE9D,
+    0x062D, 0xFEA3, 0xFEA4, 0xFEA2, 0xFEA1,
+    0x062E, 0xFEA7, 0xFEA8, 0xFEA6, 0xFEA5,
+    0x062F, 0x0000, 0x0000, 0xFEAA, 0xFEA9,
+    0x0630, 0x0000, 0x0000, 0xFEAC, 0xFEAB,
+    0x0631, 0x0000, 0x0000, 0xFEAE, 0xFEAD,
+    0x0632, 0x0000, 0x0000, 0xFEB0, 0xFEAF,
+    0x0633, 0xFEB3, 0xFEB4, 0xFEB2, 0xFEB1,
+    0x0634, 0xFEB7, 0xFEB8, 0xFEB6, 0xFEB5,
+    0x0635, 0xFEBB, 0xFEBC, 0xFEBA, 0xFEB9,
+    0x0636, 0xFEBF, 0xFEC0, 0xFEBE, 0xFEBD,
+    0x0637, 0xFEC3, 0xFEC4, 0xFEC2, 0xFEC1,
+    0x0638, 0xFEC7, 0xFEC8, 0xFEC6, 0xFEC5,
+    0x0639, 0xFECB, 0xFECC, 0xFECA, 0xFEC9,
+    0x063A, 0xFECF, 0xFED0, 0xFECE, 0xFECD,
+    0x0641, 0xFED3, 0xFED4, 0xFED2, 0xFED1,
+    0x0642, 0xFED7, 0xFED8, 0xFED6, 0xFED5,
+    0x0643, 0xFEDB, 0xFEDC, 0xFEDA, 0xFED9,
+    0x0644, 0xFEDF, 0xFEE0, 0xFEDE, 0xFEDD,
+    0x0645, 0xFEE3, 0xFEE4, 0xFEE2, 0xFEE1,
+    0x0646, 0xFEE7, 0xFEE8, 0xFEE6, 0xFEE5,
+    0x0647, 0xFEEB, 0xFEEC, 0xFEEA, 0xFEE9,
+    0x0648, 0x0000, 0x0000, 0xFEEE, 0xFEED,
+    0x0649, 0xFBE8, 0xFBE9, 0xFEF0, 0xFEEF,
+    0x064A, 0xFEF3, 0xFEF4, 0xFEF2, 0xFEF1,
+    0x0671, 0x0000, 0x0000, 0xFB51, 0xFB50,
+    0x0677, 0x0000, 0x0000, 0x0000, 0xFBDD,
+    0x0679, 0xFB68, 0xFB69, 0xFB67, 0xFB66,
+    0x067A, 0xFB60, 0xFB61, 0xFB5F, 0xFB5E,
+    0x067B, 0xFB54, 0xFB55, 0xFB53, 0xFB52,
+    0x067E, 0xFB58, 0xFB59, 0xFB57, 0xFB56,
+    0x067F, 0xFB64, 0xFB65, 0xFB63, 0xFB62,
+    0x0680, 0xFB5C, 0xFB5D, 0xFB5B, 0xFB5A,
+    0x0683, 0xFB78, 0xFB79, 0xFB77, 0xFB76,
+    0x0684, 0xFB74, 0xFB75, 0xFB73, 0xFB72,
+    0x0686, 0xFB7C, 0xFB7D, 0xFB7B, 0xFB7A,
+    0x0687, 0xFB80, 0xFB81, 0xFB7F, 0xFB7E,
+    0x0688, 0x0000, 0x0000, 0xFB89, 0xFB88,
+    0x068C, 0x0000, 0x0000, 0xFB85, 0xFB84,
+    0x068D, 0x0000, 0x0000, 0xFB83, 0xFB82,
+    0x068E, 0x0000, 0x0000, 0xFB87, 0xFB86,
+    0x0691, 0x0000, 0x0000, 0xFB8D, 0xFB8C,
+    0x0698, 0x0000, 0x0000, 0xFB8B, 0xFB8A,
+    0x06A4, 0xFB6C, 0xFB6D, 0xFB6B, 0xFB6A,
+    0x06A6, 0xFB70, 0xFB71, 0xFB6F, 0xFB6E,
+    0x06A9, 0xFB90, 0xFB91, 0xFB8F, 0xFB8E,
+    0x06AD, 0xFBD5, 0xFBD6, 0xFBD4, 0xFBD3,
+    0x06AF, 0xFB94, 0xFB95, 0xFB93, 0xFB92,
+    0x06B1, 0xFB9C, 0xFB9D, 0xFB9B, 0xFB9A,
+    0x06B3, 0xFB98, 0xFB99, 0xFB97, 0xFB96,
+    0x06BA, 0x0000, 0x0000, 0xFB9F, 0xFB9E,
+    0x06BB, 0xFBA2, 0xFBA3, 0xFBA1, 0xFBA0,
+    0x06BE, 0xFBAC, 0xFBAD, 0xFBAB, 0xFBAA,
+    0x06C0, 0x0000, 0x0000, 0xFBA5, 0xFBA4,
+    0x06C1, 0xFBA8, 0xFBA9, 0xFBA7, 0xFBA6,
+    0x06C5, 0x0000, 0x0000, 0xFBE1, 0xFBE0,
+    0x06C6, 0x0000, 0x0000, 0xFBDA, 0xFBD9,
+    0x06C7, 0x0000, 0x0000, 0xFBD8, 0xFBD7,
+    0x06C8, 0x0000, 0x0000, 0xFBDC, 0xFBDB,
+    0x06C9, 0x0000, 0x0000, 0xFBE3, 0xFBE2,
+    0x06CB, 0x0000, 0x0000, 0xFBDF, 0xFBDE,
+    0x06CC, 0xFBFE, 0xFBFF, 0xFBFD, 0xFBFC,
+    0x06D0, 0xFBE6, 0xFBE7, 0xFBE5, 0xFBE4,
+    0x06D2, 0x0000, 0x0000, 0xFBAF, 0xFBAE,
+    0x06D3, 0x0000, 0x0000, 0xFBB1, 0xFBB0,
+]
+
+const LIG3_TABLE: [u32; 12] = [
+    0xFEDF, 0xFEE4, 0xFEA4, 0xFD88,
+    0xFEDF, 0xFEE0, 0xFEEA, 0xF201,
+    0xFEDF, 0xFEE4, 0xFEA0, 0xF211,
+]
+
+const LIG2_TABLE: [u32; 174] = [
+    0xFE91, 0xFEE2, 0xFC08,
+    0xFE91, 0xFEE4, 0xFC9F,
+    0xFE91, 0xFEA0, 0xFC9C,
+    0xFE91, 0xFEA4, 0xFC9D,
+    0xFE91, 0xFEA8, 0xFC9E,
+    0xFE92, 0xFEAE, 0xFC6A,
+    0xFE92, 0xFEE6, 0xFC6D,
+    0xFE92, 0xFEF2, 0xFC6F,
+    0xFE97, 0xFEE2, 0xFC0E,
+    0xFE97, 0xFEE4, 0xFCA4,
+    0xFE97, 0xFEA0, 0xFCA1,
+    0xFE97, 0xFEA4, 0xFCA2,
+    0xFE97, 0xFEA8, 0xFCA3,
+    0xFE98, 0xFEAE, 0xFC70,
+    0xFE98, 0xFEE6, 0xFC73,
+    0xFE98, 0xFEF2, 0xFC75,
+    0xFE9B, 0xFEE2, 0xFC12,
+    0xFE9F, 0xFEE4, 0xFCA8,
+    0xFEA3, 0xFEE4, 0xFCAA,
+    0xFEA7, 0xFEE4, 0xFCAC,
+    0xFEB3, 0xFEE4, 0xFCB0,
+    0xFEB7, 0xFEE4, 0xFD30,
+    0xFED3, 0xFEF2, 0xFC32,
+    0xFEDF, 0xFE9E, 0xFC3F,
+    0xFEDF, 0xFEA0, 0xFCC9,
+    0xFEDF, 0xFEA2, 0xFC40,
+    0xFEDF, 0xFEA4, 0xFCCA,
+    0xFEDF, 0xFEA6, 0xFC41,
+    0xFEDF, 0xFEA8, 0xFCCB,
+    0xFEDF, 0xFEE2, 0xFC42,
+    0xFEDF, 0xFEE4, 0xFCCC,
+    0xFEDF, 0xFEF0, 0xFC43,
+    0xFEDF, 0xFEF2, 0xFC44,
+    0xFEDF, 0xFEEC, 0xFCCD,
+    0xFEDF, 0xFE82, 0xFEF5,
+    0xFEDF, 0xFE84, 0xFEF7,
+    0xFEDF, 0xFE88, 0xFEF9,
+    0xFEDF, 0xFE8E, 0xFEFB,
+    0xFEE0, 0xFEF0, 0xFC86,
+    0xFEE0, 0xFE82, 0xFEF6,
+    0xFEE0, 0xFE84, 0xFEF8,
+    0xFEE0, 0xFE88, 0xFEFA,
+    0xFEE0, 0xFE8E, 0xFEFC,
+    0xFEE3, 0xFEA0, 0xFCCE,
+    0xFEE3, 0xFEA4, 0xFCCF,
+    0xFEE3, 0xFEA8, 0xFCD0,
+    0xFEE3, 0xFEE4, 0xFCD1,
+    0xFEE7, 0xFEE2, 0xFC4E,
+    0xFEE7, 0xFEE4, 0xFCD5,
+    0xFEE7, 0xFEA0, 0xFCD2,
+    0xFEE7, 0xFEA4, 0xFCD3,
+    0xFEE8, 0xFEF2, 0xFC8F,
+    0xFEF3, 0xFEA0, 0xFCDA,
+    0xFEF3, 0xFEA4, 0xFCDB,
+    0xFEF3, 0xFEA8, 0xFCDC,
+    0xFEF3, 0xFEE4, 0xFCDD,
+    0xFEF4, 0xFEAE, 0xFC91,
+    0xFEF4, 0xFEE6, 0xFC94,
+]
+
+const LIG_MARK_TABLE: [u32; 15] = [
+    0x0651, 0x064C, 0xFC5E,
+    0x0651, 0x064E, 0xFC60,
+    0x0651, 0x064F, 0xFC61,
+    0x0651, 0x0650, 0xFC62,
+    0x0651, 0x064B, 0xF2EE,
+]
+
+const WIN1256_INIT: [u32; 46] = [
+    198,162, 200,4, 201,5, 202,5, 203,6, 204,7, 205,9, 206,11,
+    211,13, 212,14, 213,15, 214,26, 218,27, 219,30, 221,128, 222,131,
+    223,140, 225,141, 227,142, 228,143, 229,144, 236,154, 237,154,
+]
+
+const WIN1256_MEDI: [u32; 54] = [
+    165,170, 178,179, 180,185, 198,162, 200,4, 201,5, 202,5, 203,6,
+    204,7, 205,9, 206,11, 211,13, 212,14, 213,15, 214,26, 218,28,
+    219,31, 221,129, 222,138, 223,140, 225,141, 227,142, 228,143, 229,149,
+    236,154, 237,154, 252,255,
+]
+
+const WIN1256_FINA: [u32; 36] = [
+    165,170, 178,179, 180,185, 194,2, 195,1, 197,3, 198,181, 199,0,
+    201,159, 204,8, 205,10, 206,12, 218,29, 219,127, 229,152, 236,160,
+    237,156, 252,255,
+]
+
+const WIN1256_LAM_ALEF: [u32; 12] = [
+    225,199,165, 225,195,178, 225,194,180, 225,197,252,
+]
+
+const WIN1256_SHADDA: [u32; 9] = [
+    248,243,172, 248,245,173, 248,246,175,
+]
+
+priv fn feat_enabled_at(cfg: bloodbuzz.options.ShapeConfig, tag: u32, cluster: u32) -> bool {
+    let val: u32 = 1
+    for i in 0..cfg.features.len() {
+        let f = cfg.features[i]
+        if f.tag == tag && cluster >= f.start && cluster < f.end {
+            val = f.value
+        }
+    }
+    val != 0
+}
+
+priv fn is_mark_glyph(gdef: [u8], gdef_info: bloodbuzz.ot.GdefInfo, info: bloodbuzz.buffer.GlyphInfo) -> bool {
+    if gdef_info.has_gdef {
+        return bloodbuzz.ot.gdef_glyph_class(gdef, gdef_info, info.glyph_id) == bloodbuzz.ot.GDEF_CLASS_MARK
+    }
+    bloodbuzz.unicode.is_mark(info.codepoint)
+}
+
+priv fn is_win1256_font(cmap: [u8], sel: bloodbuzz.cmap.CmapSelection) -> bool {
+    let g1 = bloodbuzz.cmap.map_nominal(cmap, sel, 0x0627) ?? 0xFFFF
+    let g2 = bloodbuzz.cmap.map_nominal(cmap, sel, 0x0644) ?? 0xFFFF
+    let g3 = bloodbuzz.cmap.map_nominal(cmap, sel, 0x0649) ?? 0xFFFF
+    let g4 = bloodbuzz.cmap.map_nominal(cmap, sel, 0x064A) ?? 0xFFFF
+    let g5 = bloodbuzz.cmap.map_nominal(cmap, sel, 0x0652) ?? 0xFFFF
+    g1 == 199 && g2 == 225 && g3 == 236 && g4 == 237 && g5 == 250
+}
+
+priv fn apply_single_pairs(
+    pairs: [u32],
+    req_action: u8,
+    feat_tag: u32,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let n = pairs.len() / 2
+    for i in 0..buf.infos.len() {
+        let cl = buf.infos[i].cluster
+        let explicit_on = false
+        for u in 0..cfg.features.len() {
+            let f = cfg.features[u]
+            if f.tag == feat_tag && (f.start != 0 || f.end != std.u32.MAX) && cl >= f.start && cl < f.end {
+                explicit_on = (f.value != 0)
+            }
+        }
+        if !explicit_on {
+            if buf.infos[i].joining_action != req_action { continue }
+            if !feat_enabled_at(cfg, feat_tag, cl) { continue }
+        }
+        let gid = buf.infos[i].glyph_id
+        for p in 0..n {
+            if pairs[p * 2] == gid {
+                buf.infos[i].glyph_id = pairs[p * 2 + 1]
+                buf.infos[i].is_substituted = true
+                break
+            }
+        }
+    }
+}
+
+priv fn apply_lig2_gids(
+    triples: [u32],
+    ignore_marks: bool,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let rlig = bloodbuzz.reader.tag('r', 'l', 'i', 'g')
+    let n_rules = triples.len() / 3
+    let i: u64 = 0
+    while i < buf.infos.len() {
+        if !feat_enabled_at(cfg, rlig, buf.infos[i].cluster) { i += 1; continue }
+        if ignore_marks && is_mark_glyph(gdef, gdef_info, buf.infos[i]) { i += 1; continue }
+        let g0 = buf.infos[i].glyph_id
+        let j = i + 1
+        while j < buf.infos.len() && ignore_marks && is_mark_glyph(gdef, gdef_info, buf.infos[j]) {
+            j += 1
+        }
+        if j >= buf.infos.len() { break }
+        let g1 = buf.infos[j].glyph_id
+        let matched = false
+        for r in 0..n_rules {
+            if triples[r * 3] == g0 && triples[r * 3 + 1] == g1 {
+                let lig_gid = triples[r * 3 + 2]
+                bloodbuzz.buffer.merge_clusters(mut buf, i, j + 1)
+                let min_cl = buf.infos[i].cluster
+                let is_mark_lig = !ignore_marks
+                let lig_id: u8 = if !is_mark_lig { bloodbuzz.buffer.alloc_lig_id(mut buf) } else { 0u8 }
+                let new_infos: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(buf.infos.len() - 1)
+                for k in 0..buf.infos.len() {
+                    if k == i {
+                        let info = buf.infos[i]
+                        info.glyph_id = lig_gid
+                        info.cluster = min_cl
+                        if !is_mark_lig {
+                            info.lig_props = bloodbuzz.buffer.make_lig_props_for_ligature(lig_id, 2)
+                        }
+                        info.is_substituted = true
+                        info.is_ligated = true
+                        new_infos.push(info)
+                    } else if k == j {
+                        // consumed
+                    } else {
+                        let info = buf.infos[k]
+                        if k > i && k < j {
+                            info.cluster = min_cl
+                            if !is_mark_lig {
+                                info.lig_props = bloodbuzz.buffer.make_lig_props_for_mark(lig_id, 1)
+                            }
+                        }
+                        new_infos.push(info)
+                    }
+                }
+                buf.infos = move new_infos
+                matched = true
+                break
+            }
+        }
+        i += 1
+        let _ = matched
+    }
+}
+
+/// Apply Arabic fallback shaping (Unicode Presentation Forms or Windows-1256) when font has no Arabic GSUB joining features.
+pub fn apply_arabic_fallback(
+    cmap: [u8],
+    sel: bloodbuzz.cmap.CmapSelection,
+    gdef: [u8],
+    gdef_info: bloodbuzz.ot.GdefInfo,
+    cfg: bloodbuzz.options.ShapeConfig,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    // Build Unicode presentation-form single mappings (init=0, medi=1, fina=2, isol=3)
+    let init_pairs: Vec<u32> = []
+    let medi_pairs: Vec<u32> = []
+    let fina_pairs: Vec<u32> = []
+    let isol_pairs: Vec<u32> = []
+    let n_sh = SHAPING_TABLE.len() / 5
+    for s in 0..n_sh {
+        let base_cp = SHAPING_TABLE[s * 5]
+        let .Some(src_gid) = bloodbuzz.cmap.map_nominal(cmap, sel, base_cp) else { continue }
+        for f in 0u64..4u64 {
+            let dst_cp = SHAPING_TABLE[s * 5 + 1 + f]
+            if dst_cp == 0 { continue }
+            if bloodbuzz.cmap.map_nominal(cmap, sel, dst_cp) is .Some(dst_gid) {
+                if f == 0 { init_pairs.push(src_gid); init_pairs.push(dst_gid) }
+                else if f == 1 { medi_pairs.push(src_gid); medi_pairs.push(dst_gid) }
+                else if f == 2 { fina_pairs.push(src_gid); fina_pairs.push(dst_gid) }
+                else { isol_pairs.push(src_gid); isol_pairs.push(dst_gid) }
+            }
+        }
+    }
+
+    // Build Unicode ligature tables (3-glyph, 2-glyph, 2-mark)
+    let has_uni_any = !init_pairs.is_empty() || !medi_pairs.is_empty() || !fina_pairs.is_empty() || !isol_pairs.is_empty()
+
+    let lig3_gids: Vec<u32> = []
+    let n3 = LIG3_TABLE.len() / 4
+    for r in 0..n3 {
+        let c0 = LIG3_TABLE[r * 4]
+        let c1 = LIG3_TABLE[r * 4 + 1]
+        let c2 = LIG3_TABLE[r * 4 + 2]
+        let dst = LIG3_TABLE[r * 4 + 3]
+        if bloodbuzz.cmap.map_nominal(cmap, sel, dst) is .Some(dg) {
+            if bloodbuzz.cmap.map_nominal(cmap, sel, c0) is .Some(g0) {
+                if bloodbuzz.cmap.map_nominal(cmap, sel, c1) is .Some(g1) {
+                    if bloodbuzz.cmap.map_nominal(cmap, sel, c2) is .Some(g2) {
+                        lig3_gids.push(g0); lig3_gids.push(g1); lig3_gids.push(g2); lig3_gids.push(dg)
+                        has_uni_any = true
+                    }
+                }
+            }
+        }
+    }
+
+    // Also handle fonts where a component is missing from presentation forms (e.g. arabic-fallback-missing-component.ttf:
+    // map base codepoints directly when ligature target exists — matching HarfRust synthesize_ligature_lookup fallback!)
+    // Actually wait: check standard presentation-form ligatures first:
+    let lig2_gids: Vec<u32> = []
+    let n2 = LIG2_TABLE.len() / 3
+    for r in 0..n2 {
+        let c0 = LIG2_TABLE[r * 3]
+        let c1 = LIG2_TABLE[r * 3 + 1]
+        let dst = LIG2_TABLE[r * 3 + 2]
+        if bloodbuzz.cmap.map_nominal(cmap, sel, dst) is .Some(dg) {
+            if bloodbuzz.cmap.map_nominal(cmap, sel, c0) is .Some(g0) {
+                if bloodbuzz.cmap.map_nominal(cmap, sel, c1) is .Some(g1) {
+                    lig2_gids.push(g0); lig2_gids.push(g1); lig2_gids.push(dg)
+                    has_uni_any = true
+                }
+            }
+        }
+    }
+
+    let ligm_gids: Vec<u32> = []
+    let nm = LIG_MARK_TABLE.len() / 3
+    for r in 0..nm {
+        let c0 = LIG_MARK_TABLE[r * 3]
+        let c1 = LIG_MARK_TABLE[r * 3 + 1]
+        let dst = LIG_MARK_TABLE[r * 3 + 2]
+        if bloodbuzz.cmap.map_nominal(cmap, sel, dst) is .Some(dg) {
+            if bloodbuzz.cmap.map_nominal(cmap, sel, c0) is .Some(g0) {
+                if bloodbuzz.cmap.map_nominal(cmap, sel, c1) is .Some(g1) {
+                    ligm_gids.push(g0); ligm_gids.push(g1); ligm_gids.push(dg)
+                    has_uni_any = true
+                }
+            }
+        }
+    }
+
+    if has_uni_any {
+        apply_single_pairs(init_pairs.view_of(), bloodbuzz.arabic.ACT_INIT, bloodbuzz.reader.tag('i', 'n', 'i', 't'), cfg, mut buf)
+        apply_single_pairs(medi_pairs.view_of(), bloodbuzz.arabic.ACT_MEDI, bloodbuzz.reader.tag('m', 'e', 'd', 'i'), cfg, mut buf)
+        apply_single_pairs(fina_pairs.view_of(), bloodbuzz.arabic.ACT_FINA, bloodbuzz.reader.tag('f', 'i', 'n', 'a'), cfg, mut buf)
+        apply_single_pairs(isol_pairs.view_of(), bloodbuzz.arabic.ACT_ISOL, bloodbuzz.reader.tag('i', 's', 'o', 'l'), cfg, mut buf)
+
+        // Apply 3-glyph ligatures (ignoring marks)
+        if !lig3_gids.is_empty() {
+            let rlig = bloodbuzz.reader.tag('r', 'l', 'i', 'g')
+            let nr = lig3_gids.len() / 4
+            let i: u64 = 0
+            while i < buf.infos.len() {
+                if !feat_enabled_at(cfg, rlig, buf.infos[i].cluster) || is_mark_glyph(gdef, gdef_info, buf.infos[i]) { i += 1; continue }
+                let j = i + 1
+                while j < buf.infos.len() && is_mark_glyph(gdef, gdef_info, buf.infos[j]) { j += 1 }
+                if j >= buf.infos.len() { break }
+                let k = j + 1
+                while k < buf.infos.len() && is_mark_glyph(gdef, gdef_info, buf.infos[k]) { k += 1 }
+                if k >= buf.infos.len() { break }
+                let g0 = buf.infos[i].glyph_id
+                let g1 = buf.infos[j].glyph_id
+                let g2 = buf.infos[k].glyph_id
+                for r in 0..nr {
+                    if lig3_gids[r * 4] == g0 && lig3_gids[r * 4 + 1] == g1 && lig3_gids[r * 4 + 2] == g2 {
+                        let dg = lig3_gids[r * 4 + 3]
+                        bloodbuzz.buffer.merge_clusters(mut buf, i, k + 1)
+                        let min_cl = buf.infos[i].cluster
+                        let lig_id = bloodbuzz.buffer.alloc_lig_id(mut buf)
+                        let new_infos: Vec<bloodbuzz.buffer.GlyphInfo> = Vec.with_capacity(buf.infos.len() - 2)
+                        for m in 0..buf.infos.len() {
+                            if m == i {
+                                let info = buf.infos[i]
+                                info.glyph_id = dg
+                                info.cluster = min_cl
+                                info.lig_props = bloodbuzz.buffer.make_lig_props_for_ligature(lig_id, 3)
+                                info.is_substituted = true
+                                info.is_ligated = true
+                                new_infos.push(info)
+                            } else if m == j || m == k {
+                                // consumed
+                            } else {
+                                let info = buf.infos[m]
+                                if m > i && m < k {
+                                    info.cluster = min_cl
+                                    let comp: u8 = if m < j { 1u8 } else { 2u8 }
+                                    info.lig_props = bloodbuzz.buffer.make_lig_props_for_mark(lig_id, comp)
+                                }
+                                new_infos.push(info)
+                            }
+                        }
+                        buf.infos = move new_infos
+                        break
+                    }
+                }
+                i += 1
+            }
+        }
+
+        if !lig2_gids.is_empty() {
+            apply_lig2_gids(lig2_gids.view_of(), true, gdef, gdef_info, cfg, mut buf)
+        }
+        if !ligm_gids.is_empty() {
+            apply_lig2_gids(ligm_gids.view_of(), false, gdef, gdef_info, cfg, mut buf)
+        }
+        return
+    }
+
+    // Fallback 2: Legacy Windows-1256 Arabic font
+    if is_win1256_font(cmap, sel) {
+        apply_lig2_gids(WIN1256_LAM_ALEF, true, gdef, gdef_info, cfg, mut buf)
+        apply_single_pairs(WIN1256_INIT, bloodbuzz.arabic.ACT_INIT, bloodbuzz.reader.tag('i', 'n', 'i', 't'), cfg, mut buf)
+        apply_single_pairs(WIN1256_MEDI, bloodbuzz.arabic.ACT_MEDI, bloodbuzz.reader.tag('m', 'e', 'd', 'i'), cfg, mut buf)
+        apply_single_pairs(WIN1256_FINA, bloodbuzz.arabic.ACT_FINA, bloodbuzz.reader.tag('f', 'i', 'n', 'a'), cfg, mut buf)
+        apply_lig2_gids(WIN1256_SHADDA, false, gdef, gdef_info, cfg, mut buf)
+    }
+}

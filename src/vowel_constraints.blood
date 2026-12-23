@@ -1,0 +1,223 @@
+namespace bloodbuzz.vowel_constraints
+
+/// Look ahead `skip` non-default-ignorable items starting at `idx`.
+priv fn cur_cp(items: [bloodbuzz.normalize.NormItem], idx: u64, skip: u64) -> u32 {
+    let pos = idx
+    let n = items.len()
+    for _ in 0..skip {
+        if pos >= n { return 0 }
+        pos += 1
+        while pos < n && bloodbuzz.unicode.is_default_ignorable(items[pos].cp) {
+            pos += 1
+        }
+    }
+    if pos < n { items[pos].cp } else { 0 }
+}
+
+priv fn advance_one(items: [bloodbuzz.normalize.NormItem], mut out: Vec<bloodbuzz.normalize.NormItem>, idx: u64) -> u64 {
+    let n = items.len()
+    if idx >= n { return n }
+    out.push(items[idx])
+    let nxt = idx + 1
+    while nxt < n && bloodbuzz.unicode.is_default_ignorable(items[nxt].cp) {
+        out.push(items[nxt])
+        nxt += 1
+    }
+    nxt
+}
+
+/// Mark `out[start..end)` unsafe to break/concat, matching HarfRust `unsafe_to_break_in_outbuffer`.
+priv fn mark_out_unsafe(mut out: Vec<bloodbuzz.normalize.NormItem>, start: u64, end: u64) {
+    if end <= start || end - start < 2 { return }
+    let min_cl = out[start].cluster
+    for i in (start + 1)..end {
+        if out[i].cluster < min_cl {
+            min_cl = out[i].cluster
+        }
+    }
+    let mask = bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_BREAK | bloodbuzz.buffer.GLYPH_FLAG_UNSAFE_TO_CONCAT
+    for i in start..end {
+        if out[i].cluster != min_cl {
+            out[i].flags = out[i].flags | mask
+        }
+    }
+}
+
+/// Fast O(N) zero-allocation check for whether `preprocess_vowel_constraints` might insert any dotted circles.
+pub fn may_have_vowel_constraint(
+    iso_script: u32,
+    cfg: bloodbuzz.options.ShapeConfig,
+    items: [bloodbuzz.normalize.NormItem],
+) -> bool {
+    let n = items.len()
+    if cfg.do_not_insert_dotted_circle || n < 2 { return false }
+    if iso_script == bloodbuzz.reader.tag('D', 'e', 'v', 'a') {
+        for i in 0..(n - 1) {
+            let c = items[i].cp
+            if c == 0x0905 || c == 0x0906 || c == 0x0909 || c == 0x090F || c == 0x0930 {
+                let nxt = items[i + 1].cp
+                if c == 0x0930 {
+                    if nxt == 0x094D && i + 2 < n && (items[i + 2].cp == 0x0907 || bloodbuzz.unicode.is_default_ignorable(items[i + 2].cp)) {
+                        return true
+                    }
+                    if bloodbuzz.unicode.is_default_ignorable(nxt) { return true }
+                } else if (nxt >= 0x093A && nxt <= 0x0957) || bloodbuzz.unicode.is_default_ignorable(nxt) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    true
+}
+
+/// Insert U+25CC dotted circle between disallowed vowel sequences (matching HarfRust `vowel_constraints.rs`).
+pub fn preprocess_vowel_constraints(
+    iso_script: u32,
+    cfg: bloodbuzz.options.ShapeConfig,
+    items: [bloodbuzz.normalize.NormItem],
+) -> Vec<bloodbuzz.normalize.NormItem> {
+    let n = items.len()
+    let out: Vec<bloodbuzz.normalize.NormItem> = Vec.with_capacity(n)
+    if cfg.do_not_insert_dotted_circle || n < 2 {
+        for i in 0..n { out.push(items[i]) }
+        return out
+    }
+
+    let deva = bloodbuzz.reader.tag('D', 'e', 'v', 'a')
+    let beng = bloodbuzz.reader.tag('B', 'e', 'n', 'g')
+    let guru = bloodbuzz.reader.tag('G', 'u', 'r', 'u')
+    let gujr = bloodbuzz.reader.tag('G', 'u', 'j', 'r')
+    let orya = bloodbuzz.reader.tag('O', 'r', 'y', 'a')
+    let taml = bloodbuzz.reader.tag('T', 'a', 'm', 'l')
+    let telu = bloodbuzz.reader.tag('T', 'e', 'l', 'u')
+    let knda = bloodbuzz.reader.tag('K', 'n', 'd', 'a')
+    let mlym = bloodbuzz.reader.tag('M', 'l', 'y', 'm')
+    let sinh = bloodbuzz.reader.tag('S', 'i', 'n', 'h')
+    let brah = bloodbuzz.reader.tag('B', 'r', 'a', 'h')
+    let khoj = bloodbuzz.reader.tag('K', 'h', 'o', 'j')
+    let sind = bloodbuzz.reader.tag('S', 'i', 'n', 'd')
+    let tirh = bloodbuzz.reader.tag('T', 'i', 'r', 'h')
+    let modi = bloodbuzz.reader.tag('M', 'o', 'd', 'i')
+    let takr = bloodbuzz.reader.tag('T', 'a', 'k', 'r')
+
+    let has_constraints =
+        iso_script == deva || iso_script == beng || iso_script == guru ||
+        iso_script == gujr || iso_script == orya || iso_script == taml ||
+        iso_script == telu || iso_script == knda || iso_script == mlym ||
+        iso_script == sinh || iso_script == brah || iso_script == khoj ||
+        iso_script == sind || iso_script == tirh || iso_script == modi ||
+        iso_script == takr
+    if !has_constraints {
+        for i in 0..n { out.push(items[i]) }
+        return out
+    }
+
+    let idx: u64 = 0
+    while idx + 1 < n {
+        let start = out.len()
+        let c0 = cur_cp(items, idx, 0)
+        let c1 = cur_cp(items, idx, 1)
+        let matched = false
+
+        if iso_script == deva {
+            if c0 == 0x0905 {
+                matched = c1 == 0x093A || c1 == 0x093B || c1 == 0x093E || c1 == 0x0945 ||
+                          c1 == 0x0946 || c1 == 0x0949 || c1 == 0x094A || c1 == 0x094B ||
+                          c1 == 0x094C || c1 == 0x094F || c1 == 0x0956 || c1 == 0x0957
+            } else if c0 == 0x0906 {
+                matched = c1 == 0x093A || c1 == 0x0945 || c1 == 0x0946 || c1 == 0x0947 || c1 == 0x0948
+            } else if c0 == 0x0909 {
+                matched = c1 == 0x0941
+            } else if c0 == 0x090F {
+                matched = c1 == 0x0945 || c1 == 0x0946 || c1 == 0x0947
+            } else if c0 == 0x0930 && c1 == 0x094D && idx + 2 < n && cur_cp(items, idx, 2) == 0x0907 {
+                idx = advance_one(items, mut out, idx)
+                idx = advance_one(items, mut out, idx)
+                let cl = if idx < n { items[idx].cluster } else { items[n - 1].cluster }
+                out.push(bloodbuzz.normalize.NormItem { cp: 0x25CC, cluster: cl })
+            }
+        } else if iso_script == beng {
+            matched = (c0 == 0x0985 && c1 == 0x09BE) || (c0 == 0x098B && c1 == 0x09C3) || (c0 == 0x098C && c1 == 0x09E2)
+        } else if iso_script == guru {
+            if c0 == 0x0A05 { matched = c1 == 0x0A3E || c1 == 0x0A48 || c1 == 0x0A4C }
+            else if c0 == 0x0A72 { matched = c1 == 0x0A3F || c1 == 0x0A40 || c1 == 0x0A47 }
+            else if c0 == 0x0A73 { matched = c1 == 0x0A41 || c1 == 0x0A42 || c1 == 0x0A4B }
+        } else if iso_script == gujr {
+            if c0 == 0x0A85 {
+                matched = c1 == 0x0ABE || c1 == 0x0AC5 || c1 == 0x0AC7 || c1 == 0x0AC8 ||
+                          c1 == 0x0AC9 || c1 == 0x0ACB || c1 == 0x0ACC
+            } else if c0 == 0x0AC5 {
+                matched = c1 == 0x0ABE
+            }
+        } else if iso_script == orya {
+            matched = (c0 == 0x0B05 && c1 == 0x0B3E) || ((c0 == 0x0B0F || c0 == 0x0B13) && c1 == 0x0B57)
+        } else if iso_script == taml {
+            if c0 == 0x0B85 && c1 == 0x0BC2 {
+                idx = advance_one(items, mut out, idx)
+                let cl = if idx < n { items[idx].cluster } else { items[n - 1].cluster }
+                out.push(bloodbuzz.normalize.NormItem { cp: 0x25CC, cluster: cl })
+            }
+        } else if iso_script == telu {
+            if c0 == 0x0C12 { matched = c1 == 0x0C4C || c1 == 0x0C55 }
+            else if c0 == 0x0C3F || c0 == 0x0C46 || c0 == 0x0C4A { matched = c1 == 0x0C55 }
+        } else if iso_script == knda {
+            matched = ((c0 == 0x0C89 || c0 == 0x0C8B) && c1 == 0x0CBE) || (c0 == 0x0C92 && c1 == 0x0CCC)
+        } else if iso_script == mlym {
+            if c0 == 0x0D07 || c0 == 0x0D09 { matched = c1 == 0x0D57 }
+            else if c0 == 0x0D0E { matched = c1 == 0x0D46 }
+            else if c0 == 0x0D12 { matched = c1 == 0x0D3E || c1 == 0x0D57 }
+        } else if iso_script == sinh {
+            if c0 == 0x0D85 { matched = c1 == 0x0DCF || c1 == 0x0DD0 || c1 == 0x0DD1 }
+            else if c0 == 0x0D8B || c0 == 0x0D8F || c0 == 0x0D94 { matched = c1 == 0x0DDF }
+            else if c0 == 0x0D8D { matched = c1 == 0x0DD8 }
+            else if c0 == 0x0D91 {
+                matched = c1 == 0x0DCA || c1 == 0x0DD9 || c1 == 0x0DDA || c1 == 0x0DDC || c1 == 0x0DDD || c1 == 0x0DDE
+            }
+        } else if iso_script == brah {
+            matched = (c0 == 0x11005 && c1 == 0x11038) || (c0 == 0x1100B && c1 == 0x1103E) || (c0 == 0x1100F && c1 == 0x11042)
+        } else if iso_script == khoj {
+            if c0 == 0x11200 { matched = c1 == 0x1122C || c1 == 0x11231 || c1 == 0x11233 }
+            else if c0 == 0x11206 { matched = c1 == 0x1122C }
+            else if c0 == 0x1122C { matched = c1 == 0x11230 || c1 == 0x11231 }
+            else if c0 == 0x11240 { matched = c1 == 0x1122E }
+        } else if iso_script == sind {
+            if c0 == 0x112B0 {
+                matched = c1 == 0x112E0 || c1 == 0x112E5 || c1 == 0x112E6 || c1 == 0x112E7 || c1 == 0x112E8
+            }
+        } else if iso_script == tirh {
+            if c0 == 0x11481 { matched = c1 == 0x114B0 }
+            else if c0 == 0x1148B || c0 == 0x1148D { matched = c1 == 0x114BA }
+            else if c0 == 0x114AA { matched = c1 == 0x114B5 || c1 == 0x114B6 }
+        } else if iso_script == modi {
+            matched = (c0 == 0x11600 || c0 == 0x11601) && (c1 == 0x11639 || c1 == 0x1163A)
+        } else if iso_script == takr {
+            if c0 == 0x11680 { matched = c1 == 0x116AD || c1 == 0x116B4 || c1 == 0x116B5 }
+            else if c0 == 0x11686 { matched = c1 == 0x116B2 }
+        }
+
+        idx = advance_one(items, mut out, idx)
+        if matched {
+            let fl: u32 = if idx < n { items[idx].flags } else { items[n - 1].flags }
+            let cl = if (cfg.cluster_level == 0 || cfg.cluster_level == 3) && idx < n && bloodbuzz.unicode.is_mark(items[idx].cp) && !out.is_empty() {
+                out[out.len() - 1].cluster
+            } else if idx < n {
+                items[idx].cluster
+            } else {
+                items[n - 1].cluster
+            }
+            out.push(bloodbuzz.normalize.NormItem { cp: 0x25CC, cluster: cl, flags: fl })
+            let next_start = out.len()
+            idx = advance_one(items, mut out, idx)
+            if (cfg.cluster_level == 0 || cfg.cluster_level == 3) && next_start < out.len() && bloodbuzz.unicode.is_mark(out[next_start].cp) {
+                out[next_start].cluster = cl
+            }
+            mark_out_unsafe(mut out, start, out.len())
+        }
+    }
+    while idx < n {
+        out.push(items[idx])
+        idx += 1
+    }
+    out
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "bloodbuzz"
+    entry: "bloodbuzz.cli.main"
+    src: "src"
+    ffi: Ffi { symbols: ["bb_*"] }
+}

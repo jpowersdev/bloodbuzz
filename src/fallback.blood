@@ -1,0 +1,281 @@
+namespace bloodbuzz.fallback
+
+const CC_ATTACHED_BELOW_LEFT: u8 = 200
+const CC_ATTACHED_BELOW: u8 = 202
+const CC_ATTACHED_ABOVE: u8 = 214
+const CC_ATTACHED_ABOVE_RIGHT: u8 = 216
+const CC_BELOW_LEFT: u8 = 218
+const CC_BELOW: u8 = 220
+const CC_BELOW_RIGHT: u8 = 222
+const CC_ABOVE_LEFT: u8 = 228
+const CC_ABOVE: u8 = 230
+const CC_ABOVE_RIGHT: u8 = 232
+const CC_DOUBLE_BELOW: u8 = 233
+const CC_DOUBLE_ABOVE: u8 = 234
+
+/// Recategorize combining classes for fallback mark positioning (matching HarfRust `fallback.rs:18-96`).
+priv fn recategorize_ccc(cp: u32, raw_cls: u8) -> u8 {
+    let cls = raw_cls
+    if cls >= 200 { return cls }
+    if (cp & 0xFFFFFF00) == 0x0E00 {
+        if cls == 0 {
+            if cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E37) || cp == 0x0E47 || (cp >= 0x0E4C && cp <= 0x0E4E) {
+                return CC_ABOVE_RIGHT
+            }
+            if cp == 0x0EB1 || (cp >= 0x0EB4 && cp <= 0x0EB7) || cp == 0x0EBB || cp == 0x0ECC || cp == 0x0ECD {
+                return CC_ABOVE
+            }
+            if cp == 0x0EBC { return CC_BELOW }
+        } else if cp == 0x0E3A {
+            return CC_BELOW_RIGHT
+        }
+    }
+    // Note: `raw_cls` is ALREADY the HarfBuzz modified combining class (from `unicode.modified_combining_class`).
+    match cls {
+        // Hebrew (modified values from unicode.blood: 10->22, 11->15, ..., 25->11, 26->26)
+        22 | 15 | 16 | 17 | 23 | 18 | 19 | 20 | 21 | 24 | 25 => CC_BELOW,
+        13 => CC_ATTACHED_ABOVE,
+        10 => CC_ABOVE_RIGHT,
+        11 | 14 => CC_ABOVE_LEFT,
+        26 => CC_ABOVE,
+        12 => cls,
+        // Arabic & Syriac (modified values: 27->28, 28->29, 29->30, 30->31, 31->32, 32->33, 33->27)
+        28 | 29 | 31 | 32 | 27 | 34 | 35 | 36 => CC_ABOVE,
+        30 | 33 => CC_BELOW,
+        // Thai (103->3, 107->107)
+        3 => CC_BELOW_RIGHT,
+        107 => CC_ABOVE_RIGHT,
+        // Lao
+        118 => CC_BELOW,
+        122 => CC_ABOVE,
+        // Tibetan (129->129, 130->132, 132->131)
+        129 | 131 => CC_BELOW,
+        132 => CC_ABOVE,
+        _ => cls,
+    }
+}
+
+priv fn is_unicode_mark_cp(cp: u32) -> bool {
+    let gc = bloodbuzz.unicode.general_category(cp)
+    gc == bloodbuzz.unicode.GC_NON_SPACING_MARK ||
+    gc == bloodbuzz.unicode.GC_SPACING_MARK ||
+    gc == bloodbuzz.unicode.GC_ENCLOSING_MARK
+}
+
+priv fn is_non_spacing_mark_cp(cp: u32) -> bool {
+    bloodbuzz.unicode.general_category(cp) == bloodbuzz.unicode.GC_NON_SPACING_MARK
+}
+
+priv fn position_mark(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    dir: bloodbuzz.options.Direction,
+    gid: u32,
+    mut pos: bloodbuzz.buffer.GlyphPosition,
+    mut base_ext: bloodbuzz.var.GlyphExtents,
+    ccc: u8,
+) {
+    let .Some(mark_ext) = bloodbuzz.var.glyf_extents(font_data, face_index, gid, m) else {
+        return
+    }
+    let y_gap = bloodbuzz.metrics.scale_y(m, m.upem.to_i32() / 16)
+    pos.x_offset = 0
+    pos.y_offset = 0
+
+    let is_horiz = (dir != .Ttb && dir != .Btt)
+    let is_fwd = (dir == .Ltr || dir == .Ttb)
+
+    // X positioning
+    if (ccc == CC_DOUBLE_BELOW || ccc == CC_DOUBLE_ABOVE) && is_horiz {
+        pos.x_offset = base_ext.x_bearing + (if is_fwd { base_ext.width } else { 0 }) - (mark_ext.width / 2) - mark_ext.x_bearing
+    } else if ccc == CC_ATTACHED_BELOW_LEFT || ccc == CC_BELOW_LEFT || ccc == CC_ABOVE_LEFT {
+        pos.x_offset = base_ext.x_bearing - mark_ext.x_bearing
+    } else if ccc == CC_ATTACHED_ABOVE_RIGHT || ccc == CC_BELOW_RIGHT || ccc == CC_ABOVE_RIGHT {
+        pos.x_offset = base_ext.x_bearing + base_ext.width - mark_ext.width - mark_ext.x_bearing
+    } else {
+        pos.x_offset = base_ext.x_bearing + (base_ext.width - mark_ext.width) / 2 - mark_ext.x_bearing
+    }
+
+    let is_attached = (ccc == CC_ATTACHED_BELOW_LEFT || ccc == CC_ATTACHED_BELOW || ccc == CC_ATTACHED_ABOVE || ccc == CC_ATTACHED_ABOVE_RIGHT)
+
+    // Y positioning
+    if ccc == CC_DOUBLE_BELOW || ccc == CC_BELOW_LEFT || ccc == CC_BELOW || ccc == CC_BELOW_RIGHT ||
+       ccc == CC_ATTACHED_BELOW_LEFT || ccc == CC_ATTACHED_BELOW {
+        if !is_attached {
+            base_ext.height -= y_gap
+        }
+        pos.y_offset = base_ext.y_bearing + base_ext.height - mark_ext.y_bearing
+        if (y_gap > 0) == (pos.y_offset > 0) {
+            base_ext.height -= pos.y_offset
+            pos.y_offset = 0
+        }
+        base_ext.height += mark_ext.height
+    } else if ccc == CC_DOUBLE_ABOVE || ccc == CC_ABOVE_LEFT || ccc == CC_ABOVE || ccc == CC_ABOVE_RIGHT ||
+              ccc == CC_ATTACHED_ABOVE || ccc == CC_ATTACHED_ABOVE_RIGHT {
+        if !is_attached {
+            base_ext.y_bearing += y_gap
+            base_ext.height -= y_gap
+        }
+        pos.y_offset = base_ext.y_bearing - (mark_ext.y_bearing + mark_ext.height)
+        if (y_gap > 0) != (pos.y_offset > 0) {
+            let corr = -(pos.y_offset / 2)
+            base_ext.y_bearing += corr
+            base_ext.height -= corr
+            pos.y_offset += corr
+        }
+        base_ext.y_bearing -= mark_ext.height
+        base_ext.height += mark_ext.height
+    }
+}
+
+priv fn position_around_base(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    vc: bloodbuzz.var.VarCoords,
+    dir: bloodbuzz.options.Direction,
+    adjust_offsets_when_zeroing: bool,
+    base: u64,
+    end: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let base_info = buf.infos[base]
+    let base_pos = buf.pos[base]
+    bloodbuzz.buffer.unsafe_to_break(mut buf, base, end)
+    let .Some(base_ext) = bloodbuzz.var.glyf_extents(font_data, face_index, base_info.glyph_id, m) else {
+        for k in (base + 1)..end {
+            if is_non_spacing_mark_cp(buf.infos[k].codepoint) {
+                if adjust_offsets_when_zeroing {
+                    buf.pos[k].x_offset -= buf.pos[k].x_advance
+                    buf.pos[k].y_offset -= buf.pos[k].y_advance
+                }
+                buf.pos[k].x_advance = 0
+                buf.pos[k].y_advance = 0
+            }
+        }
+        return
+    }
+
+    base_ext.y_bearing += base_pos.y_offset
+    base_ext.x_bearing = base_pos.x_offset
+    base_ext.width = bloodbuzz.metrics.horizontal_advance_var(font_data, face_index, m, base_info.glyph_id, vc)
+
+    let lig_id = bloodbuzz.buffer.get_lig_id(base_info)
+    let num_lig_components: i32 = bloodbuzz.buffer.get_lig_num_comps(base_info).to_i32()
+
+    let is_fwd = (dir == .Ltr || dir == .Ttb)
+    let x_offset: i32 = if is_fwd { -base_pos.x_advance } else { 0 }
+    let y_offset: i32 = if is_fwd { -base_pos.y_advance } else { 0 }
+
+    let last_lig_component: i32 = -1
+    let last_ccc: u8 = 255
+    let component_ext = base_ext
+    let cluster_ext = base_ext
+
+    for k in (base + 1)..end {
+        let info = buf.infos[k]
+        let raw_ccc = bloodbuzz.unicode.modified_combining_class(info.codepoint)
+        let ccc = if is_non_spacing_mark_cp(info.codepoint) {
+            recategorize_ccc(info.codepoint, raw_ccc)
+        } else {
+            raw_ccc
+        }
+        if ccc != 0 {
+            if num_lig_components > 1 {
+                let this_lig_id = bloodbuzz.buffer.get_lig_id(info)
+                let this_lig_comp = bloodbuzz.buffer.get_lig_comp(info).to_i32() - 1
+                if lig_id == 0 || lig_id != this_lig_id || this_lig_comp < 0 || this_lig_comp >= num_lig_components {
+                    this_lig_comp = num_lig_components - 1
+                }
+                if last_lig_component != this_lig_comp {
+                    last_lig_component = this_lig_comp
+                    last_ccc = 255
+                    component_ext = base_ext
+                    let comp = if dir == .Ltr {
+                        this_lig_comp
+                    } else {
+                        num_lig_components - 1 - this_lig_comp
+                    }
+                    component_ext.x_bearing = (component_ext.x_bearing.to_i64() +
+                        comp.to_i64() * component_ext.width.to_i64() / num_lig_components.to_i64()).to_i32()
+                    component_ext.width = component_ext.width / num_lig_components
+                }
+            }
+            if last_ccc != ccc {
+                last_ccc = ccc
+                cluster_ext = component_ext
+            }
+            let p = buf.pos[k]
+            position_mark(font_data, face_index, m, dir, info.glyph_id, mut p, mut cluster_ext, ccc)
+            p.x_advance = 0
+            p.y_advance = 0
+            p.x_offset += x_offset
+            p.y_offset += y_offset
+            buf.pos[k] = p
+        } else {
+            if is_fwd {
+                x_offset -= buf.pos[k].x_advance
+                y_offset -= buf.pos[k].y_advance
+            } else {
+                x_offset += buf.pos[k].x_advance
+                y_offset += buf.pos[k].y_advance
+            }
+        }
+    }
+}
+
+/// Fallback mark positioning when font has no GPOS `mark` feature (matching HarfRust `fallback::position_marks`).
+/// Runs in logical order (caller reverses RTL before/after, just like GPOS).
+pub fn position_marks(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    vc: bloodbuzz.var.VarCoords,
+    dir: bloodbuzz.options.Direction,
+    adjust_offsets_when_zeroing: bool,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let n = buf.infos.len()
+    if n < 2 { return }
+    let start: u64 = 0
+    for i in 1..n {
+        let info = buf.infos[i]
+        if !is_unicode_mark_cp(info.codepoint) && !info.is_default_ignorable {
+            if i - start >= 2 {
+                position_cluster(font_data, face_index, m, vc, dir, adjust_offsets_when_zeroing, start, i, mut buf)
+            }
+            start = i
+        }
+    }
+    if n - start >= 2 {
+        position_cluster(font_data, face_index, m, vc, dir, adjust_offsets_when_zeroing, start, n, mut buf)
+    }
+}
+
+priv fn position_cluster(
+    font_data: [u8],
+    face_index: u32,
+    m: bloodbuzz.metrics.FontMetrics,
+    vc: bloodbuzz.var.VarCoords,
+    dir: bloodbuzz.options.Direction,
+    adjust_offsets_when_zeroing: bool,
+    start: u64,
+    end: u64,
+    mut buf: bloodbuzz.buffer.Buffer,
+) {
+    let i = start
+    while i < end {
+        if !is_unicode_mark_cp(buf.infos[i].codepoint) {
+            let j = i + 1
+            while j < end && (is_unicode_mark_cp(buf.infos[j].codepoint) || buf.infos[j].is_default_ignorable) {
+                j += 1
+            }
+            if j > i + 1 {
+                position_around_base(font_data, face_index, m, vc, dir, adjust_offsets_when_zeroing, i, j, mut buf)
+            }
+            i = j - 1
+        }
+        i += 1
+    }
+}
