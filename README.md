@@ -122,3 +122,7 @@ Blood and Rust both compile through LLVM. bloodbuzz's edge is data layout and ca
 ## Credits
 
 Built against [HarfRust](https://github.com/harfbuzz/harfrust) and [HarfBuzz](https://github.com/harfbuzz/harfbuzz)—the reference implementation, the test suite, and the bar to beat.
+
+## License
+
+[MIT](./LICENSE)

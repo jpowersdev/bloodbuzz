@@ -1,6 +1,7 @@
 {
   "name": "bloodbuzz",
   "version": "0.0.1",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Glyphs writ in Blood. HarfBuzz text shaping engine ported to Blood (native & WebAssembly).",
