@@ -17,7 +17,6 @@
     "score:blood": "node harness/score.mjs --adapter blood",
     "score:wasm": "node harness/score.mjs --wasm dist/bloodbuzz.wasm",
     "score:oracle": "node harness/score.mjs --adapter harfrust",
-    "score:noop": "node harness/score.mjs --adapter noop",
     "bench": "node harness/bench.mjs",
     "bench:blood": "node harness/bench.mjs --adapter blood",
     "bench:wasm": "node harness/bench.mjs --wasm dist/bloodbuzz.wasm",

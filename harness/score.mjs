@@ -56,7 +56,7 @@ function usage() {
   console.log(`Usage: node harness/score.mjs [options]
 
 Target (pick one):
-  --adapter <name>     Built-in adapter: harfrust | noop | blood
+  --adapter <name>     Built-in adapter: blood | harfrust (default: blood)
   --cmd "<command>"    Custom NDJSON stdio worker command (see PROTOCOL.md)
   --wasm <file.wasm>   WebAssembly module implementing bb_shape ABI
 
@@ -87,11 +87,8 @@ function resolveRunner(opts) {
   let cmdStr = opts.cmd;
   let label = opts.cmd;
   if (!cmdStr) {
-    const adapter = opts.adapter ?? "noop";
-    if (adapter === "noop") {
-      cmdStr = `${process.execPath} ${path.join(ROOT, "adapters/noop.mjs")}`;
-      label = "adapter:noop";
-    } else if (adapter === "harfrust") {
+    const adapter = opts.adapter ?? "blood";
+    if (adapter === "harfrust") {
       const bin = path.join(ROOT, "adapters/harfrust/target/release/bloodbuzz-harfrust");
       if (!fs.existsSync(bin)) {
         throw new Error(
@@ -103,12 +100,12 @@ function resolveRunner(opts) {
     } else if (adapter === "blood") {
       const bin = path.join(ROOT, "dist/bloodbuzz");
       if (!fs.existsSync(bin)) {
-        throw new Error(`Blood binary not found at ${bin}. Build it or pass --cmd "<command>".`);
+        throw new Error(`Blood binary not found at ${bin}. Run: pnpm build:blood`);
       }
       cmdStr = bin;
       label = "adapter:blood";
     } else {
-      throw new Error(`Unknown adapter "${adapter}". Use harfrust | noop | blood or --cmd.`);
+      throw new Error(`Unknown adapter "${adapter}". Use blood | harfrust or --cmd.`);
     }
   }
 

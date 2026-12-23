@@ -73,18 +73,15 @@ function makeRunner(opts) {
   let cmd = opts.cmd;
   let label = opts.cmd;
   if (!cmd) {
-    const adapter = opts.adapter ?? "harfrust";
+    const adapter = opts.adapter ?? "blood";
     if (adapter === "harfrust") {
       cmd = path.join(ROOT, "adapters/harfrust/target/release/bloodbuzz-harfrust");
       label = "adapter:harfrust";
     } else if (adapter === "blood") {
       cmd = path.join(ROOT, "dist/bloodbuzz");
       label = "adapter:blood";
-    } else if (adapter === "noop") {
-      cmd = `${process.execPath} ${path.join(ROOT, "adapters/noop.mjs")}`;
-      label = "adapter:noop";
     } else {
-      throw new Error(`Unknown adapter: ${adapter}`);
+      throw new Error(`Unknown adapter: ${adapter}. Use blood | harfrust.`);
     }
   }
   return {

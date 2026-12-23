@@ -1,6 +1,6 @@
 # Bloodbuzz Shaper Protocol
 
-Any shaper (Blood native binary, Blood Wasm module, `harfrust` oracle, or dummy adapter) plugs into the hill-climb harness by implementing either the **NDJSON stdio protocol** (fastest for native iteration) or the **WebAssembly ABI** (for `--wasm` parity and browser demos).
+Any shaper (Blood native binary, Blood Wasm module, or the `harfrust` reference oracle) plugs into the harness by implementing either the **NDJSON stdio protocol** or the **WebAssembly ABI** (`--wasm`).
 
 ---
 

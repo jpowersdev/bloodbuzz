@@ -121,4 +121,4 @@ HARFRUST_CACHE=plan pnpm bench:oracle
 - `adapters/harfrust/` — Reference NDJSON oracle wrapping `vendor/harfrust`
 - `scripts/` — Corpus extraction (`extract-corpus.mjs`) and Unicode/Ragel table generators (`gen-unicode.mjs`, `gen-shaper-tables.mjs`)
 - `PROTOCOL.md` — Native NDJSON stdio + freestanding WebAssembly ABI specification
-- `AGENTS.md` — Autonomous hill-climb playbook
+- `AGENTS.md` — Contributor & regression-check rules

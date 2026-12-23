@@ -3,19 +3,19 @@
   "iconPath": "assets/icon.png",
   "scripts": [
     {
-      "name": "Setup Corpus & Oracle",
-      "command": "pnpm setup && pnpm build:oracle",
+      "name": "Setup Corpus",
+      "command": "pnpm setup",
       "icon": "configure",
       "runOnWorktreeCreate": false
     },
     {
-      "name": "Score Oracle (6764 tests)",
-      "command": "pnpm score:oracle",
+      "name": "Build & Score Blood (6764 tests)",
+      "command": "pnpm build:blood && pnpm score:blood",
       "icon": "test"
     },
     {
-      "name": "Bench Oracle",
-      "command": "pnpm bench:oracle",
+      "name": "Bench Blood",
+      "command": "pnpm bench:blood",
       "icon": "play"
     }
   ]
